@@ -82,8 +82,8 @@ def search(srv: MCPServer, query: str, limit: int = 8) -> list[dict]:
     return _products(srv.call(T_SEARCH, **args))[:limit]
 
 
-SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(fl\.? oz|oz|lbs?|kg|g|ml|l|ct|count|each|ea|bunch|can|head)\b", re.I)
-UNIT_ALIASES = {"lbs": "lb", "fl. oz": "fl oz", "ct": "ea", "count": "ea", "each": "ea"}
+SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(fl\.? oz|oz|lbs?|kg|g|ml|l|gal|ct|count|each|ea|bunch|can|head)\b", re.I)
+UNIT_ALIASES = {"lbs": "lb", "gal": "gallon", "fl. oz": "fl oz", "ct": "ea", "count": "ea", "each": "ea"}
 
 
 def _size_from(p: dict) -> tuple[float, str]:
@@ -96,17 +96,29 @@ def _size_from(p: dict) -> tuple[float, str]:
     return 1.0, "ea"
 
 
-def _parse_pick(text: str, n: int) -> dict | None:
-    """The model's {"index", "pkg_qty", "pkg_unit"} reply, or None if it's unusable."""
+PICK_SCHEMA = {"type": "object", "required": ["index", "pkg_qty", "pkg_unit", "reason"],
+               "properties": {"index": {"type": "integer"}, "pkg_qty": {"type": "number"},
+                              "pkg_unit": {"type": "string"}, "reason": {"type": "string"}}}
+
+
+def _parse_pick(text: str, products: list[dict]) -> dict | None:
+    """The model's pick, or None if it didn't name a product. Only the index has to
+    be readable; a missing or odd package size is read from the product instead."""
     try:
         pick = json.loads(text[text.find("{"): text.rfind("}") + 1])
-        i = int(pick["index"])
-        qty = float(pick["pkg_qty"])
-        if not (0 <= i < n and qty > 0 and pick.get("pkg_unit")):
-            return None
-        return {**pick, "index": i, "pkg_qty": qty}
-    except (ValueError, KeyError, TypeError):
+        i = int(str(pick.get("index", "")).strip().rstrip("."))
+    except (ValueError, TypeError, AttributeError):
         return None
+    if not 0 <= i < len(products):
+        return None
+    try:
+        qty = float(pick.get("pkg_qty"))
+    except (ValueError, TypeError):
+        qty = 0
+    unit = str(pick.get("pkg_unit") or "").strip()
+    if qty <= 0 or not unit:
+        qty, unit = _size_from(products[i])
+    return {"index": i, "pkg_qty": qty, "pkg_unit": unit, "reason": str(pick.get("reason") or "")}
 
 
 def choose_product(srv: MCPServer, item: str, need_desc: str) -> dict | None:
@@ -121,16 +133,16 @@ def choose_product(srv: MCPServer, item: str, need_desc: str) -> dict | None:
     slim = [{k: p.get(k) for k in ("name", "brand", "size", "unit", "price", "description")
              if p.get(k) is not None} for p in products]
     prompt = json.dumps({"ingredient": item, "needed": need_desc, "products": slim})
-    pick = None
+    pick, text = None, ""
     for _ in range(2):
-        pick = _parse_pick(llm.complete(PICK_SYSTEM, prompt, max_tokens=500, json_mode=True),
-                           len(products))
+        text = llm.complete(PICK_SYSTEM, prompt, max_tokens=500, json_mode=PICK_SCHEMA)
+        pick = _parse_pick(text, products)
         if pick:
             break
     if not pick:
         qty, unit = _size_from(products[0])
         pick = {"index": 0, "pkg_qty": qty, "pkg_unit": unit,
-                "reason": "model reply unreadable; took the top search result"}
+                "reason": f"model reply unreadable, took the top search result: {text[:120]!r}"}
     p = products[pick["index"]]
     return {
         "product_id": str(p.get("product_id") or p.get("id") or p.get("productId")),

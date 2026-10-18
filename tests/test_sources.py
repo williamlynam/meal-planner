@@ -143,7 +143,7 @@ def test_heb_choose_product_survives_bad_model_reply(monkeypatch):
     calls = []
     monkeypatch.setattr(llm, "complete", lambda *a, **kw: calls.append(kw) or "sorry")
     pick = heb.choose_product(s, "black beans", "1 can")
-    assert len(calls) == 2 and calls[0]["json_mode"] is True
+    assert len(calls) == 2 and calls[0]["json_mode"] == heb.PICK_SCHEMA
     assert pick["product_id"] == "10" and (pick["pkg_qty"], pick["pkg_unit"]) == (15.0, "oz")
 
     monkeypatch.setattr(llm, "complete", lambda *a, **kw: '{"index": 7, "pkg_qty": 1, "pkg_unit": "ea"}')
@@ -167,3 +167,12 @@ def test_ollama_json_mode(monkeypatch):
     monkeypatch.setattr(httpx, "post", lambda url, json, timeout: sent.update(body=json) or Res())
     assert llm.complete("s", "u", json_mode=True) == '{"a": 1}'
     assert sent["body"]["format"] == "json"
+
+
+def test_heb_pick_only_needs_an_index():
+    products = [{"name": "H-E-B Whole Milk, 1 gal"}, {"name": "Milk", "size": "64 fl oz"}]
+    assert heb._parse_pick('{"index": "1", "pkg_qty": "half gallon"}', products) == \
+        {"index": 1, "pkg_qty": 64.0, "pkg_unit": "fl oz", "reason": ""}
+    assert heb._parse_pick('{"index": 0, "pkg_qty": 1, "pkg_unit": "gal", "reason": "r"}',
+                           products)["pkg_unit"] == "gal"
+    assert heb._parse_pick('{"choice": "milk"}', products) is None
