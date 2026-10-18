@@ -248,7 +248,11 @@ def match(plan_id: int):
     missing = [l for l in p.lines if l.item not in known and l.packages]
     with heb.server() as s:
         for l in missing:
-            pick = heb.choose_product(s, l.item, f"{l.need:.0f} {l.base_unit}")
+            try:
+                pick = heb.choose_product(s, l.item, f"{l.need:.0f} {l.base_unit}")
+            except Exception as e:                       # one bad item shouldn't stop the rest
+                con.print(f"  [yellow]? {l.item}: skipped ({e})[/]")
+                continue
             if not pick:
                 con.print(f"  [yellow]? {l.item}: no products found[/]")
                 continue

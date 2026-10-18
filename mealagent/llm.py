@@ -18,10 +18,10 @@ MODEL = os.environ.get("MEALAGENT_MODEL") or DEFAULT_MODEL.get(PROVIDER, "")
 PARSE_BATCH = 10 if PROVIDER == "ollama" else 40
 
 
-def complete(system: str, user: str, max_tokens: int = 4096) -> str:
-    """Return the model's text reply."""
+def complete(system: str, user: str, max_tokens: int = 4096, json_mode: bool = False) -> str:
+    """Return the model's text reply. json_mode asks Ollama to emit valid JSON only."""
     if PROVIDER == "ollama":
-        return _ollama(system, user, max_tokens)
+        return _ollama(system, user, max_tokens, json_mode)
     if PROVIDER != "anthropic":
         raise ValueError(f"MEALAGENT_LLM must be 'anthropic' or 'ollama', not {PROVIDER!r}")
     import anthropic
@@ -32,16 +32,20 @@ def complete(system: str, user: str, max_tokens: int = 4096) -> str:
     return msg.content[0].text
 
 
-def _ollama(system: str, user: str, max_tokens: int) -> str:
+def _ollama(system: str, user: str, max_tokens: int, json_mode: bool = False) -> str:
     import httpx
 
-    res = httpx.post(f"{OLLAMA_URL}/api/chat", timeout=600, json={
-        "model": MODEL, "stream": False, "think": False,
-        "options": {"temperature": 0, "num_predict": max_tokens},
-        "messages": [{"role": "system", "content": system},
-                     {"role": "user", "content": user}]})
+    body = {"model": MODEL, "stream": False, "think": False,
+            "options": {"temperature": 0, "num_predict": max_tokens},
+            "messages": [{"role": "system", "content": system},
+                         {"role": "user", "content": user}]}
+    if json_mode:
+        body["format"] = "json"
+    res = httpx.post(f"{OLLAMA_URL}/api/chat", timeout=600, json=body)
     res.raise_for_status()
-    text = res.json()["message"]["content"]
+    msg = res.json()["message"]
+    # Some models still put the answer in "thinking" when content comes back empty.
+    text = msg.get("content") or msg.get("thinking") or ""
     return re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
 
 
