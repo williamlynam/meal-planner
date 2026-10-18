@@ -42,7 +42,9 @@ Then connect your accounts, once:
    cooking.nytimes.com while logged in, press F12, then Application > Cookies >
    https://cooking.nytimes.com. Copy the `NYT-S` value, and the `regi_id`
    number inside `regi_cookie`.
-4. `mealagent login heb` opens a browser window; sign in to heb.com there.
+4. `mealagent login heb` opens your own Chrome (or Edge) on H‑E‑B's sign-in page;
+   sign in, then press Enter in PowerShell. After that the app briefly reopens that
+   browser off-screen to renew H‑E‑B's short-lived bot check whenever it talks to H‑E‑B.
 5. `mealagent doctor` checks all of the above and says what to fix.
 
 On macOS or Linux the same works with `python3 -m venv .venv`,

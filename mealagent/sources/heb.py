@@ -3,8 +3,8 @@
 
 Product search works without login but needs a store (HEB_STORE_ID; find yours
 with `mealagent stores <zip>`). Cart reads and writes need an HEB session,
-created once with `mealagent login heb`, which opens a browser window for you to
-sign in. The server refreshes HEB's short-lived bot check on its own.
+created once with `mealagent login heb`, which opens your own Chrome or Edge for
+you to sign in (see heb_session.py for why).
 
 Nothing here writes to the cart without an explicit approve step in the CLI.
 """
@@ -23,7 +23,6 @@ T_SEARCH = os.environ.get("HEB_TOOL_SEARCH", "product_search")
 T_CART_GET = os.environ.get("HEB_TOOL_CART_GET", "cart_get")
 T_CART_ADD_MANY = os.environ.get("HEB_TOOL_CART_ADD_MANY", "cart_add_many")
 T_STORES = os.environ.get("HEB_TOOL_STORES", "store_search")
-T_SESSION_REFRESH = os.environ.get("HEB_TOOL_SESSION_REFRESH", "session_refresh")
 T_SESSION_STATUS = os.environ.get("HEB_TOOL_SESSION_STATUS", "session_status")
 STORE_ID = os.environ.get("HEB_STORE_ID")                 # your usual store
 
@@ -39,7 +38,16 @@ product name or size field (e.g. "15 oz can" -> 1 can; "1 lb bag" -> 1 lb;
 
 
 def server() -> MCPServer:
-    env = {**os.environ}
+    from . import heb_session
+    try:
+        heb_session.fresh()                               # renew HEB's bot token in your browser
+    except Exception:
+        pass                                              # not signed in yet, or no Chrome/Edge
+    env = {**os.environ,
+           # The server's own refresh uses a bundled Chromium that heb.com blocks;
+           # heb_session does it in your real browser instead.
+           "AUTO_REFRESH_ENABLED": "false", "AUTO_REFRESH_ON_STARTUP": "false",
+           "AUTH_STATE_PATH": str(heb_session.AUTH_PATH)}
     if STORE_ID:
         env.setdefault("HEB_DEFAULT_STORE", STORE_ID)        # the server's own setting
     return MCPServer(CMD, env=env)
@@ -121,8 +129,3 @@ def stores(srv: MCPServer, address: str, radius_miles: int = 10) -> list[dict]:
 
 def session_status(srv: MCPServer) -> object:
     return srv.call(T_SESSION_STATUS)
-
-
-def login(srv: MCPServer) -> dict:
-    """Open a visible browser so you can sign in to heb.com; returns the final status."""
-    return srv.call(T_SESSION_REFRESH, headless=False, login_timeout=300000)
