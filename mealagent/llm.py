@@ -1,0 +1,65 @@
+"""The two small model jobs (parsing ingredient lines, picking an HEB product)
+go through here, so they can run on Claude or on a local model via Ollama.
+
+  MEALAGENT_LLM=ollama     local model, no API usage (default model qwen3:4b)
+  MEALAGENT_LLM=anthropic  Claude, needs ANTHROPIC_API_KEY
+"""
+from __future__ import annotations
+
+import os
+import re
+
+PROVIDER = os.environ.get("MEALAGENT_LLM", "anthropic").lower()
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/")
+DEFAULT_MODEL = {"anthropic": "claude-sonnet-5-5", "ollama": "qwen3:4b"}
+MODEL = os.environ.get("MEALAGENT_MODEL") or DEFAULT_MODEL.get(PROVIDER, "")
+
+# Local models do better with fewer ingredient lines per request.
+PARSE_BATCH = 10 if PROVIDER == "ollama" else 40
+
+
+def complete(system: str, user: str, max_tokens: int = 4096) -> str:
+    """Return the model's text reply."""
+    if PROVIDER == "ollama":
+        return _ollama(system, user, max_tokens)
+    if PROVIDER != "anthropic":
+        raise ValueError(f"MEALAGENT_LLM must be 'anthropic' or 'ollama', not {PROVIDER!r}")
+    import anthropic
+
+    msg = anthropic.Anthropic().messages.create(
+        model=MODEL, max_tokens=max_tokens, system=system,
+        messages=[{"role": "user", "content": user}])
+    return msg.content[0].text
+
+
+def _ollama(system: str, user: str, max_tokens: int) -> str:
+    import httpx
+
+    res = httpx.post(f"{OLLAMA_URL}/api/chat", timeout=600, json={
+        "model": MODEL, "stream": False, "think": False,
+        "options": {"temperature": 0, "num_predict": max_tokens},
+        "messages": [{"role": "system", "content": system},
+                     {"role": "user", "content": user}]})
+    res.raise_for_status()
+    text = res.json()["message"]["content"]
+    return re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+
+
+def status() -> tuple[bool, str]:
+    """(ready, what to fix) for `mealagent doctor`."""
+    if PROVIDER == "anthropic":
+        if os.environ.get("ANTHROPIC_API_KEY"):
+            return True, ""
+        return False, "add ANTHROPIC_API_KEY to .env, or set MEALAGENT_LLM=ollama"
+    if PROVIDER != "ollama":
+        return False, "set MEALAGENT_LLM to anthropic or ollama"
+    import httpx
+
+    try:
+        tags = httpx.get(f"{OLLAMA_URL}/api/tags", timeout=5).json()
+    except Exception:
+        return False, "start Ollama (install from ollama.com)"
+    names = {m.get("name") for m in tags.get("models", [])}
+    if MODEL in names or f"{MODEL}:latest" in names:
+        return True, ""
+    return False, f"run `ollama pull {MODEL}`"

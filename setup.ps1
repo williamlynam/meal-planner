@@ -35,7 +35,15 @@ Write-Host "Installing the browser HEB uses for sign-in"
 
 if (-not (Test-Path ".env")) {
     Copy-Item ".env.example" ".env"
-    Write-Host "Created .env. Open it and paste your ANTHROPIC_API_KEY." -ForegroundColor Yellow
+    Write-Host "Created .env (set to use a local model through Ollama)."
+}
+
+# Local model for ingredient parsing and product matching
+if (Get-Command ollama -ErrorAction SilentlyContinue) {
+    Write-Host "Downloading the local model (about 2.5 GB, once)"
+    ollama pull qwen3:4b
+} else {
+    Write-Host "Install Ollama for the local model: winget install Ollama.Ollama  (or ollama.com), then run: ollama pull qwen3:4b" -ForegroundColor Yellow
 }
 
 Write-Host ""

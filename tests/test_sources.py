@@ -64,14 +64,9 @@ def test_heb_choose_product_reads_sku(monkeypatch):
                               "price": 0.58, "available": True, "size": "1 bunch"}]}
     s = FakeServer({heb.T_SEARCH: products})
 
-    class Msg:
-        content = [type("T", (), {"text": '{"index": 0, "pkg_qty": 1, "pkg_unit": "bunch"}'})]
-
-    class Client:
-        messages = type("M", (), {"create": staticmethod(lambda **kw: Msg())})
-
-    import anthropic
-    monkeypatch.setattr(anthropic, "Anthropic", lambda: Client())
+    from mealagent import llm
+    monkeypatch.setattr(llm, "complete",
+                        lambda *a, **kw: '{"index": 0, "pkg_qty": 1, "pkg_unit": "bunch"}')
     pick = heb.choose_product(s, "cilantro", "0.5 bunch")
     assert pick["product_id"] == "325173" and pick["sku_id"] == "4100012345"
     assert pick["price"] == 0.58 and s.calls[0][1]["fields"] == ["standard"]
@@ -90,3 +85,28 @@ def test_mcp_client_round_trip():
         assert s.call("echo", text="hi") == {"text": "hi"}
         with pytest.raises(AuthRequired):
             s.call("needs_login")
+
+
+def test_ollama_provider(monkeypatch):
+    import httpx
+
+    from mealagent import llm
+    sent = {}
+
+    class Res:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"message": {"content": "<think>hmm</think>\n[1, 2]"}}
+
+    def post(url, json, timeout):
+        sent.update(url=url, body=json)
+        return Res()
+
+    monkeypatch.setattr(llm, "PROVIDER", "ollama")
+    monkeypatch.setattr(llm, "MODEL", "qwen3:4b")
+    monkeypatch.setattr(httpx, "post", post)
+    assert llm.complete("sys", "user") == "[1, 2]"
+    assert sent["url"].endswith("/api/chat") and sent["body"]["model"] == "qwen3:4b"
+    assert sent["body"]["messages"][0] == {"role": "system", "content": "sys"}

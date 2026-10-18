@@ -1,19 +1,16 @@
 """Turn raw ingredient lines into {item, qty, unit, optional, perishable, staple}.
 
-Claude does the parsing in batches (it's very good at "1 (15-ounce) can chickpeas,
+A model (Claude or a local one, see llm.py) does the parsing in batches (it's very good at "1 (15-ounce) can chickpeas,
 drained and rinsed"), and every result is cached in SQLite so a line is only ever
 parsed once. A small regex parser is the offline fallback and is used in tests.
 """
 from __future__ import annotations
 
 import json
-import os
 import re
 from fractions import Fraction
 
-from . import units
-
-MODEL = os.environ.get("MEALAGENT_MODEL", "claude-sonnet-5-5")
+from . import llm, units
 
 SYSTEM = """You normalize recipe ingredient lines for a grocery shopping list.
 For each input line return an object with:
@@ -68,15 +65,8 @@ def parse_line_fallback(raw: str) -> dict:
             "perishable": True, "staple": item in _STAPLES}
 
 
-def _parse_with_claude(lines: list[str]) -> list[dict]:
-    import anthropic
-
-    client = anthropic.Anthropic()
-    msg = client.messages.create(
-        model=MODEL, max_tokens=4096, system=SYSTEM,
-        messages=[{"role": "user", "content": json.dumps(lines)}],
-    )
-    text = msg.content[0].text.strip()
+def _parse_with_llm(lines: list[str]) -> list[dict]:
+    text = llm.complete(SYSTEM, json.dumps(lines)).strip()
     text = text[text.find("["): text.rfind("]") + 1]
     out = json.loads(text)
     if len(out) != len(lines):
@@ -87,8 +77,8 @@ def _parse_with_claude(lines: list[str]) -> list[dict]:
     return out
 
 
-def parse_lines(conn, lines: list[str], use_llm: bool = True, batch: int = 40) -> list[dict]:
-    """Parse lines, using the cache first, then Claude, then the regex fallback."""
+def parse_lines(conn, lines: list[str], use_llm: bool = True, batch: int = llm.PARSE_BATCH) -> list[dict]:
+    """Parse lines, using the cache first, then the model, then the regex fallback."""
     cached = {r["raw"]: json.loads(r["json"]) for r in conn.execute(
         f"SELECT raw, json FROM parse_cache WHERE raw IN ({','.join('?' * len(lines))})",
         lines)} if lines else {}
@@ -96,7 +86,7 @@ def parse_lines(conn, lines: list[str], use_llm: bool = True, batch: int = 40) -
     for i in range(0, len(todo), batch):
         chunk = todo[i:i + batch]
         try:
-            parsed = _parse_with_claude(chunk) if use_llm else [parse_line_fallback(l) for l in chunk]
+            parsed = _parse_with_llm(chunk) if use_llm else [parse_line_fallback(l) for l in chunk]
         except Exception:
             parsed = [parse_line_fallback(l) for l in chunk]
         for p in parsed:
