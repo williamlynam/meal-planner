@@ -191,16 +191,30 @@ def pantry(conn) -> dict:
              for r in conn.execute(
                  """SELECT *, (expires_on IS NOT NULL AND expires_on < date('now')) AS expired
                     FROM pantry ORDER BY item""")]
-    known = [r["item"] for r in conn.execute(
+    covers: dict[str, list[str]] = {}
+    for r in conn.execute("SELECT pantry_item, covers FROM substitute ORDER BY covers"):
+        covers.setdefault(r["pantry_item"], []).append(r["covers"])
+    for i in items:
+        i["covers"] = covers.get(i["item"], [])
+    return {"items": items, "staples": sorted(staples), "known": _known(conn)}
+
+
+def _known(conn) -> list[str]:
+    return [r["item"] for r in conn.execute(
         "SELECT DISTINCT item FROM recipe_ingredient WHERE item IS NOT NULL ORDER BY item")]
-    return {"items": items, "staples": sorted(staples), "known": known}
 
 
 def set_pantry(conn, item: str, qty: float | None = None, unit: str = "ea",
-               expires_on: str | None = None) -> None:
+               expires_on: str | None = None, covers: list[str] | None = None) -> None:
     """Record what you have. qty None means "enough"; 0 means you're out (buy it,
-    even if it's a staple)."""
+    even if it's a staple). `covers` lists recipe ingredients this item stands in for
+    (None leaves what it covers as it was)."""
     item = item.strip().lower()
+    if covers is not None:
+        conn.execute("DELETE FROM substitute WHERE pantry_item=?", (item,))
+        conn.executemany("INSERT OR IGNORE INTO substitute (pantry_item, covers) VALUES (?,?)",
+                         [(item, c.strip().lower()) for c in covers
+                          if c.strip() and c.strip().lower() != item])
     amt, base = (None, units.canon(unit)) if qty is None else units.to_base(qty, unit)
     conn.execute("INSERT OR IGNORE INTO ingredient (item) VALUES (?)", (item,))
     conn.execute(
@@ -249,3 +263,34 @@ def pin_product(conn, item: str, product: dict) -> None:
         "name": product.get("name"), "price": product.get("price"),
         "pkg_qty": product.get("pkg_qty") or 1.0,
         "pkg_unit": units.canon(product.get("pkg_unit") or "ea")})
+
+
+# ---- Substitutes ----
+
+_FLAVORS = {"chicken": "chicken", "beef": "beef", "vegetable": "vegetable", "veggie": "vegetable",
+            "mushroom": "mushroom", "turkey": "turkey", "bone": "chicken"}
+_CONCENTRATES = ("bouillon", "base", "concentrate", "stock cube", "stock pot")
+_ALSO = {"lemon": ["lemon juice", "lemon zest"], "lime": ["lime juice", "lime zest"],
+         "orange": ["orange juice", "orange zest"], "butter": ["unsalted butter"],
+         "unsalted butter": ["butter"], "salted butter": ["butter"],
+         "greek yogurt": ["yogurt", "plain yogurt"], "fresh ginger": ["ginger"],
+         "garlic": ["garlic clove"], "scallion": ["green onion"], "green onion": ["scallion"]}
+
+
+def suggest_covers(conn, item: str) -> list[str]:
+    """Recipe ingredients a pantry item could stand in for: a bouillon or base covers
+    that flavor's broth and stock, broth and stock cover each other, a lemon covers
+    lemon juice and zest. Names your recipes use come first, including longer ones
+    ("low-sodium chicken broth")."""
+    n = item.strip().lower()
+    targets: list[str] = []
+    flavors = [f for word, f in _FLAVORS.items() if word in n] or ["chicken", "beef", "vegetable"]
+    if any(c in n for c in _CONCENTRATES):
+        targets = [f"{f} {kind}" for f in dict.fromkeys(flavors) for kind in ("broth", "stock")]
+    elif n.endswith(" broth") or n.endswith(" stock"):
+        base = n.rsplit(" ", 1)[0]
+        targets = [f"{base} broth", f"{base} stock"]
+    targets += _ALSO.get(n, [])
+    known = _known(conn)
+    found = [k for k in known if any(t in k for t in targets)]   # "low-sodium chicken broth"
+    return [t for t in dict.fromkeys(found + targets) if t != n]

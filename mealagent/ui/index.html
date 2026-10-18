@@ -124,6 +124,12 @@
                  padding: 2px 6px; border-radius: 99px; }
   .chip button:hover { background: var(--surface-2); color: var(--text); }
   .expired { color: var(--warn); }
+  .covers-row { flex-basis: 100%; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .covers-row input { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; min-height: 30px; }
+  .pick { border: 1px dashed var(--line); background: none; border-radius: 99px; padding: 3px 12px; cursor: pointer;
+          font-size: 14px; color: var(--muted); }
+  .pick[aria-pressed="true"] { border-style: solid; border-color: var(--good); background: var(--good-soft); color: var(--good); }
+  .not-buying { margin: 10px 2px 0; }
 
   @media (max-width: 640px) {
     .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -178,6 +184,8 @@
           <tbody id="lines"></tbody>
         </table>
       </div>
+
+      <p class="meta not-buying" id="not-buying" hidden></p>
 
       <div id="match-box" class="banner info" hidden>
         <div id="match-title">Finding HEB products…</div>
@@ -235,6 +243,11 @@
         <input type="date" id="p-expires">
       </label>
       <button class="btn primary" type="submit" id="p-save">Add</button>
+      <div class="covers-row">
+        <span class="meta">Also covers</span>
+        <span id="p-covers" class="chips"></span>
+        <input type="search" id="p-cover-add" list="known-items" placeholder="another ingredient" aria-label="Another ingredient it covers">
+      </div>
     </form>
     <datalist id="known-items"></datalist>
     <p class="meta" style="margin-top:-6px">Leave the amount blank if you have plenty. Amounts come off your shopping list; 0 means you're out.</p>
@@ -502,6 +515,9 @@ function renderPlan() {
       </div>
     </article>`).join("");
 
+  const skip = plan.not_buying || [];
+  $("#not-buying").hidden = !skip.length;
+  $("#not-buying").innerHTML = skip.length ? "Not buying: " + skip.map((n) => `${esc(n.item)} <span class="note">(${esc(n.why)})</span>`).join(" · ") : "";
   $("#lines").innerHTML = buying.map((l) => `
     <tr>
       <td>${esc(l.item)}${l.used_by.length > 1 ? `<span class="shared">${l.used_by.length} recipes</span>` : ""}
@@ -677,7 +693,8 @@ function renderPantry() {
   $("#known-items").innerHTML = d.known.map((k) => `<option value="${esc(k)}">`).join("");
   $("#pantry-rows").innerHTML = d.items.length ? d.items.map((p) => `
     <tr>
-      <td>${esc(p.item)}${p.staple ? `<span class="shared">staple</span>` : ""}</td>
+      <td>${esc(p.item)}${p.staple ? `<span class="shared">staple</span>` : ""}
+        ${p.covers.length ? `<div class="note">covers ${esc(p.covers.join(", "))}</div>` : ""}</td>
       <td>${p.qty === 0 ? `<span class="missing">out</span>` : esc(p.amount)}</td>
       <td class="hide-sm ${p.expired ? "expired" : ""}">${p.expires_on ? esc(p.expires_on) + (p.expired ? " (past)" : "") : ""}</td>
       <td class="num">
@@ -689,15 +706,46 @@ function renderPantry() {
     ? d.staples.map((s) => `<span class="chip">${esc(s)}<button data-unstaple="${esc(s)}" aria-label="Not a staple">×</button></span>`).join("")
     : `<span class="meta">None yet.</span>`;
 }
+let covers = new Map();          // ingredient -> chosen?
+function drawCovers() {
+  $("#p-covers").innerHTML = [...covers].map(([c, on]) =>
+    `<button type="button" class="pick" aria-pressed="${on}" data-cover="${esc(c)}">${esc(c)}</button>`).join("")
+    || `<span class="note">nothing else</span>`;
+}
+async function suggestCovers() {
+  const item = $("#p-item").value.trim(); if (!item) return;
+  const {suggested} = await api(`/api/substitutes?item=${encodeURIComponent(item)}`);
+  const known = new Set(pantryData ? pantryData.known : []);
+  for (const c of suggested) if (!covers.has(c)) covers.set(c, known.has(c));   // ones your recipes use start chosen
+  drawCovers();
+}
+let suggestTimer;
+$("#p-item").addEventListener("input", () => {
+  if ($("#p-item").readOnly) return;
+  for (const [c, on] of covers) if (!on) covers.delete(c);                     // drop old unchosen ideas
+  clearTimeout(suggestTimer); suggestTimer = setTimeout(suggestCovers, 350);
+});
+$("#p-covers").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-cover]"); if (!b) return;
+  covers.set(b.dataset.cover, !covers.get(b.dataset.cover)); drawCovers();
+});
+$("#p-cover-add").addEventListener("keydown", (ev) => {
+  if (ev.key !== "Enter") return;
+  ev.preventDefault();
+  const c = ev.target.value.trim().toLowerCase(); if (!c) return;
+  covers.set(c, true); ev.target.value = ""; drawCovers();
+});
 function resetPantryForm() {
   $("#pantry-form").reset(); $("#p-save").textContent = "Add"; $("#p-item").readOnly = false;
+  covers = new Map(); drawCovers();
 }
 $("#pantry-form").onsubmit = async (ev) => {
   ev.preventDefault();
   const qty = $("#p-qty").value;
   try {
     pantryData = await api("/api/pantry", {item: $("#p-item").value, qty: qty === "" ? null : Number(qty),
-      unit: $("#p-unit").value, expires_on: $("#p-expires").value || null});
+      unit: $("#p-unit").value, expires_on: $("#p-expires").value || null,
+      covers: [...covers].filter(([, on]) => on).map(([c]) => c)});
     toast(`Saved ${$("#p-item").value}`); resetPantryForm(); renderPantry();
   } catch (e) { toast(e.message); }
 };
@@ -712,6 +760,7 @@ $("#pantry-rows").addEventListener("click", async (ev) => {
     $("#p-qty").value = p.qty == null ? "" : Math.round(p.qty * 100) / 100;
     if (![...$("#p-unit").options].some((o) => o.value === p.unit)) $("#p-unit").add(new Option(p.unit));
     $("#p-unit").value = p.unit; $("#p-expires").value = p.expires_on || "";
+    covers = new Map(p.covers.map((c) => [c, true])); drawCovers(); suggestCovers();
     $("#p-save").textContent = "Save"; $("#p-qty").focus();
   }
 });

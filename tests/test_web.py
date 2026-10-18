@@ -269,3 +269,41 @@ def test_change_a_product(client, monkeypatch):
     line = next(l for l in client.get(f"/api/plans/{p['id']}").json()["lines"] if l["item"] == "cilantro")
     assert line["product"] == "Organic Cilantro, 1 bunch" and line["cost"] == 1.25
     assert client.post("/api/products/pin", json={"item": "cilantro", "product": {}}).status_code == 400
+
+
+def test_substitute_covers_an_ingredient(client, conn):
+    p = client.post("/api/plans", json={"k": 2, "include": ["1", "4"]}).json()     # cilantro, leek
+
+    def buying():
+        return {l["item"] for l in client.get(f"/api/plans/{p['id']}").json()["lines"] if l["buy"]}
+
+    assert buying() == {"cilantro", "leek"}
+    d = client.post("/api/pantry", json={"item": "Cilantro Paste", "covers": ["Cilantro"]}).json()
+    assert d["items"][0]["covers"] == ["cilantro"]
+    assert buying() == {"leek"}
+    plan = client.get(f"/api/plans/{p['id']}").json()
+    assert plan["not_buying"] == [{"item": "cilantro", "why": "covered by cilantro paste"}]
+
+    client.post("/api/pantry", json={"item": "cilantro paste", "qty": 0})            # ran out
+    assert buying() == {"cilantro", "leek"}
+    client.post("/api/pantry", json={"item": "cilantro paste", "expires_on": "2000-01-01"})
+    assert buying() == {"cilantro", "leek"}                                          # expired
+
+    # Used up and removed, then added again: it remembers what it covers.
+    client.post("/api/pantry/remove", json={"item": "cilantro paste"})
+    d = client.post("/api/pantry", json={"item": "cilantro paste"}).json()
+    assert d["items"][0]["covers"] == ["cilantro"] and buying() == {"leek"}
+    d = client.post("/api/pantry", json={"item": "cilantro paste", "covers": []}).json()
+    assert d["items"][0]["covers"] == [] and buying() == {"cilantro", "leek"}
+    assert client.post("/api/pantry", json={"item": "x", "covers": "cilantro"}).status_code == 400
+
+
+def test_substitute_suggestions(client, conn):
+    db.set_ingredients(conn, "4", [{"raw": "2 cups low-sodium chicken broth", "item": "low-sodium chicken broth",
+                                    "qty": 2, "unit": "cup"}])
+    conn.commit()
+    s = client.get("/api/substitutes?item=Better Than Bouillon Roasted Chicken Base").json()["suggested"]
+    assert s[0] == "low-sodium chicken broth" and "chicken stock" in s and "beef broth" not in s
+    assert client.get("/api/substitutes?item=chicken stock").json()["suggested"][-1] == "chicken broth"
+    assert client.get("/api/substitutes?item=lemon").json()["suggested"] == ["lemon juice", "lemon zest"]
+    assert client.get("/api/substitutes?item=").json()["suggested"] == []

@@ -20,7 +20,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import db, learn, service
+from . import catalog, db, learn, service
 
 JOBS: dict[str, dict] = {}
 _job_lock = threading.Lock()
@@ -34,6 +34,7 @@ def _plan_json(conn, plan_id: int, p) -> dict:
     row = conn.execute("SELECT created_at, status FROM plan WHERE id=?", (plan_id,)).fetchone()
     urls = {r["id"]: r["url"] for r in conn.execute("SELECT id, url FROM recipe")}
     prefs = {r["item"]: r for r in conn.execute("SELECT * FROM sku_pref")}
+    covered = catalog.covered_by(conn)
     lines = []
     for l in p.lines:
         sp = prefs.get(l.item)
@@ -52,6 +53,9 @@ def _plan_json(conn, plan_id: int, p) -> dict:
                      "url": urls.get(r.id)} for r in p.recipes],
         "lines": lines,
         "unmatched": sum(1 for l in lines if l["buy"] and not l["product"]),
+        "not_buying": [{"item": l["item"], "why": f"covered by {covered[l['item']]}"
+                        if l["item"] in covered else "in your pantry"}
+                       for l in lines if not l["buy"]],
     }
 
 
@@ -333,7 +337,10 @@ async def set_pantry(request: Request) -> Response:
             return _error(400, "the amount must be a number")
         if qty < 0:
             return _error(400, "the amount can't be negative")
-    service.set_pantry(db.connect(), item, qty, str(b.get("unit") or "ea"), b.get("expires_on"))
+    covers = b.get("covers")
+    if covers is not None and not (isinstance(covers, list) and all(isinstance(c, str) for c in covers)):
+        return _error(400, "covers must be a list of ingredient names")
+    service.set_pantry(db.connect(), item, qty, str(b.get("unit") or "ea"), b.get("expires_on"), covers)
     return JSONResponse(service.pantry(db.connect()))
 
 
@@ -349,6 +356,11 @@ async def set_staple(request: Request) -> Response:
         return _error(400, "name the ingredient")
     service.set_staple(db.connect(), str(b["item"]), bool(b.get("staple")))
     return JSONResponse(service.pantry(db.connect()))
+
+
+def suggest_covers(request: Request) -> Response:
+    item = request.query_params.get("item", "").strip()
+    return JSONResponse({"suggested": service.suggest_covers(db.connect(), item) if item else []})
 
 
 def search_products(request: Request) -> Response:
@@ -408,6 +420,7 @@ def create_app(port: int):
         Route("/api/pantry", set_pantry, methods=["POST"]),
         Route("/api/pantry/remove", remove_pantry, methods=["POST"]),
         Route("/api/staples", set_staple, methods=["POST"]),
+        Route("/api/substitutes", suggest_covers),
         Route("/api/products", search_products),
         Route("/api/products/pin", pin_product, methods=["POST"]),
         Route("/api/recipes/{recipe_id}/cooked", cooked, methods=["POST"]),

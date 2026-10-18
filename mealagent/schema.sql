@@ -93,3 +93,12 @@ CREATE TABLE IF NOT EXISTS cart_event (
   swapped_to  TEXT,                        -- product_id you chose instead
   at          TEXT DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Something in your pantry that stands in for a recipe ingredient
+-- ("better than bouillon" covers "chicken broth"). Kept after the pantry item is
+-- used up, so adding it again remembers what it covers.
+CREATE TABLE IF NOT EXISTS substitute (
+  pantry_item TEXT NOT NULL,
+  covers      TEXT NOT NULL,
+  PRIMARY KEY (pantry_item, covers)
+);

@@ -33,9 +33,24 @@ def load_packages(conn) -> dict[str, Package]:
             for r in rows if r["pkg_qty"] is not None}
 
 
-def load_pantry(conn) -> dict[str, tuple[float, str]]:
-    return {r["item"]: (r["qty"], r["unit"]) for r in conn.execute(
+def load_pantry(conn) -> dict[str, tuple[float | None, str]]:
+    """What's on hand: {item: (amount in base units, or None for "enough", base unit)}.
+    An ingredient a stocked pantry item covers (see covered_by) counts as enough."""
+    have = {r["item"]: (r["qty"], r["unit"]) for r in conn.execute(
         "SELECT * FROM pantry WHERE expires_on IS NULL OR expires_on >= date('now')")}
+    for covers in covered_by(conn):
+        have[covers] = (None, "ea")
+    return have
+
+
+def covered_by(conn) -> dict[str, str]:
+    """{ingredient: pantry item covering it} for pantry items that are in stock:
+    not expired and not marked 0 (out)."""
+    return {r["covers"]: r["pantry_item"] for r in conn.execute(
+        """SELECT s.covers, s.pantry_item FROM substitute s JOIN pantry p ON p.item = s.pantry_item
+           WHERE (p.expires_on IS NULL OR p.expires_on >= date('now'))
+             AND (p.qty IS NULL OR p.qty > 0)
+           ORDER BY s.pantry_item""")}
 
 
 def load_staples(conn) -> set[str]:

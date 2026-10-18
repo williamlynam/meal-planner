@@ -69,8 +69,10 @@ opens the planner at http://127.0.0.1:8765. It runs only on your computer.
   that you cooked something, with a rating.
 - **Pantry** tracks what you have. Exact amounts come off the shopping list; leave
   the amount blank for "enough", or set 0 when you run out. Leftovers from an order
-  land here with a 7-day use-by date. **Always have** lists staples, which never go
-  on the list.
+  land here with a 7-day use-by date. **Also covers** says what an item stands in for
+  (Better Than Bouillon covers chicken broth and stock, a lemon covers lemon juice);
+  the planner suggests common ones, and covered ingredients stay off the list while
+  you have the item. **Always have** lists staples, which never go on the list.
 - **Fix HEB connection** (top right) is for when HEB changes its website and adding
   to the cart stops working: you add and remove one item in an HEB window, and the
   planner learns HEB's new request ids from it.
