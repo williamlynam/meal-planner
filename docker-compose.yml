@@ -1,0 +1,16 @@
+# Merge this service into your homelab compose file, or run it standalone:
+#   docker compose run --rm mealagent demo
+#   docker compose run --rm mealagent plan -k 4
+services:
+  mealagent:
+    build:
+      context: .
+      args:
+        NYT_MCP_INSTALL: ""          # e.g. "pip install git+https://github.com/bramboe/nyt-cooking-mcp"
+    image: mealagent:latest
+    env_file: .env
+    volumes:
+      - ./data:/data                 # SQLite db + HEB/NYT session state
+    profiles: ["tools"]              # one-shot CLI; won't start with `docker compose up`
+    stdin_open: true
+    tty: true

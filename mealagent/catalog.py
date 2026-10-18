@@ -1,0 +1,46 @@
+"""Load optimizer inputs (recipes, packages, pantry, staples) from SQLite."""
+from __future__ import annotations
+
+import json
+
+from .optimizer import Ingredient, Package, Recipe
+
+
+def load_recipes(conn, max_minutes: int | None = None, saved_only: bool = False) -> list[Recipe]:
+    q = "SELECT * FROM recipe WHERE 1=1"
+    args: list = []
+    if max_minutes:
+        q += " AND (total_minutes IS NULL OR total_minutes <= ?)"
+        args.append(max_minutes)
+    if saved_only:
+        q += " AND saved = 1"
+    out = []
+    for r in conn.execute(q, args):
+        ings = [Ingredient(i["item"], i["qty"], i["unit"] or "ea", bool(i["optional"]))
+                for i in conn.execute(
+                    "SELECT * FROM recipe_ingredient WHERE recipe_id=? ORDER BY line_no", (r["id"],))]
+        if ings:
+            out.append(Recipe(r["id"], r["title"], ings, json.loads(r["tags"] or "[]"),
+                              r["total_minutes"]))
+    return out
+
+
+def load_packages(conn) -> dict[str, Package]:
+    rows = conn.execute(
+        """SELECT s.*, COALESCE(i.perishable, 1) AS perishable
+           FROM sku_pref s LEFT JOIN ingredient i USING(item)""")
+    return {r["item"]: Package(r["pkg_qty"], r["pkg_unit"], r["price"], bool(r["perishable"]))
+            for r in rows if r["pkg_qty"] is not None}
+
+
+def load_pantry(conn) -> dict[str, tuple[float, str]]:
+    return {r["item"]: (r["qty"], r["unit"]) for r in conn.execute(
+        "SELECT * FROM pantry WHERE expires_on IS NULL OR expires_on >= date('now')")}
+
+
+def load_staples(conn) -> set[str]:
+    stocked = set(load_pantry(conn))
+    staples = {r["item"] for r in conn.execute("SELECT item FROM ingredient WHERE staple=1")}
+    out_of = {r["item"] for r in conn.execute(
+        "SELECT item FROM pantry WHERE qty <= 0")}             # qty 0 = "I'm out, buy it"
+    return (staples - out_of) | (stocked & staples)

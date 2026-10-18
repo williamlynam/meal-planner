@@ -1,0 +1,84 @@
+import pytest
+
+from mealagent import db, learn, normalize, units
+from mealagent.optimizer import Ingredient as I, Package as P, Recipe as R, plan, shopping_list
+from mealagent.sample import PACKAGES, RECIPES
+
+
+def test_units_roundtrip():
+    assert units.to_base(1, "cup") == pytest.approx((236.588, "ml"))
+    assert units.to_base(2, "lbs")[1] == "g"
+    assert units.canon("Cloves") == "clove"
+    assert units.dimension("bunch") == "count:bunch"
+
+
+@pytest.mark.parametrize("raw,item,qty,unit", [
+    ("2 garlic cloves, minced", "garlic clove", 2, "ea"),
+    ("1 ½ cups chopped fresh cilantro", "cilantro", 1.5, "cup"),
+    ("3 to 4 tablespoons olive oil", "olive oil", 4, "tbsp"),
+    ("1 (15-ounce) can chickpeas, drained", "chickpea", 1, "can"),
+    ("Kosher salt, to taste", "kosher salt", None, "ea"),
+])
+def test_fallback_parser(raw, item, qty, unit):
+    p = normalize.parse_line_fallback(raw)
+    assert p["item"] == item and p["qty"] == qty and p["unit"] == unit
+
+
+def test_shared_ingredient_reduces_waste():
+    pkgs = {"cilantro": P(1, "bunch", 0.6), "lime": P(1, "ea", 0.35)}
+    a = R("a", "A", [I("cilantro", 0.5, "bunch")])
+    b = R("b", "B", [I("cilantro", 0.5, "bunch")])
+    c = R("c", "C", [I("lime", 1, "ea")])
+    lines = {l.item: l for l in shopping_list([a, b], pkgs, {}, set())}
+    assert lines["cilantro"].packages == 1 and lines["cilantro"].waste_frac == 0
+    # With equal preference, the planner pairs the two cilantro recipes.
+    assert {r.id for r in plan([a, b, c], 2, packages=pkgs).recipes} == {"a", "b"}
+
+
+def test_pantry_and_staples_are_subtracted():
+    r = R("a", "A", [I("parmesan", 2, "oz"), I("salt", 1, "tsp")])
+    lines = shopping_list([r], {"parmesan": P(6, "oz", 5)}, {"parmesan": (3, "oz")}, {"salt"})
+    assert [l.item for l in lines] == ["parmesan"] and lines[0].packages == 0
+
+
+def test_density_conversion_and_unknown_flagged():
+    r = R("a", "A", [I("rice", 6, "cup"), I("mystery paste", 2, "tbsp")])
+    pkgs = {"rice": P(32, "oz", 2.8, False), "mystery paste": P(8, "oz", 4, False)}
+    lines = {l.item: l for l in shopping_list([r], pkgs, {}, set())}
+    assert lines["rice"].packages == 2 and not lines["rice"].note   # 6 cups ≈ 1107 g > 907 g
+    assert lines["mystery paste"].packages == 1 and "assuming 1" in lines["mystery paste"].note
+
+
+def test_greedy_path_matches_exhaustive_on_sample():
+    from mealagent.optimizer import Weights
+    prefs = {"s1": 0.8, "s3": 0.5}
+    full = plan(RECIPES, 3, prefs, PACKAGES)
+    greedy = plan(RECIPES, 3, prefs, PACKAGES, weights=Weights(exhaustive_limit=0))
+    assert greedy.score == pytest.approx(full.score, abs=0.5)
+
+
+def test_must_include():
+    p = plan(RECIPES, 3, packages=PACKAGES, must_include=["s7"])
+    assert "s7" in {r.id for r in p.recipes}
+
+
+def test_learning_loop():
+    conn = db.connect(":memory:")
+    for r in ({"id": "x", "title": "X", "tags": ["thai"]}, {"id": "y", "title": "Y", "tags": ["thai"]},
+              {"id": "z", "title": "Z", "tags": ["french"]}):
+        db.upsert_recipe(conn, r)
+    learn.log_cooked(conn, "x", None, cooked=False, rating=5, again=True)
+    prefs = learn.recipe_preferences(conn)
+    assert prefs["x"] > prefs["y"] > prefs["z"]          # tag affinity carries over to y
+
+    conn.execute("INSERT INTO ingredient (item) VALUES ('salt')")
+    learn.record_cart_feedback(conn, None, "salt", "p1", "removed")
+    learn.record_cart_feedback(conn, None, "salt", "p1", "removed")
+    assert conn.execute("SELECT staple FROM ingredient WHERE item='salt'").fetchone()[0] == 1
+
+
+def test_parse_cache():
+    conn = db.connect(":memory:")
+    out = normalize.parse_lines(conn, ["2 limes", "2 limes"], use_llm=False)
+    assert out[0]["item"] == "lime" and len(out) == 2
+    assert conn.execute("SELECT COUNT(*) FROM parse_cache").fetchone()[0] == 1

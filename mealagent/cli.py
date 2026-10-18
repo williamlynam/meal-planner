@@ -1,0 +1,260 @@
+"""Command line: sync -> plan -> match -> cart -> review -> log.
+
+  mealagent demo                 try the planner on sample data, no accounts needed
+  mealagent tools                list the tools both MCP servers expose (verify names)
+  mealagent sync                 pull your NYT saved recipes, parse ingredients
+  mealagent plan -k 4            pick recipes, print shopping list, save as proposed
+  mealagent match PLAN           find HEB products for ingredients that don't have one
+  mealagent cart PLAN            show the cart diff, add to HEB cart after you approve
+  mealagent review PLAN          after you edit the cart on heb.com, learn from it
+  mealagent cooked RECIPE -r 4   log a meal and rating
+  mealagent prefer ITEM ID       pin an HEB product for an ingredient
+  mealagent pantry ITEM QTY UNIT record what's on hand (QTY 0 = out, buy it)
+"""
+from __future__ import annotations
+
+import json
+from typing import Optional
+
+import typer
+from dotenv import load_dotenv
+from rich.console import Console
+from rich.table import Table
+
+from . import catalog, db, learn, normalize, units
+from .optimizer import Weights, plan as run_plan
+
+load_dotenv()
+app = typer.Typer(add_completion=False, help=__doc__)
+con = Console()
+
+
+def _amt(x: float, unit: str) -> str:
+    if unit in ("g", "ml"):
+        return f"{x:.0f} {unit}"
+    return f"{round(x, 2):g} {unit}"
+
+
+def _show_plan(p, title="Plan") -> None:
+    con.print(f"\n[bold]{title}[/]  score {p.score:.2f}   est. ${p.cost:.2f}   "
+              f"waste {p.waste:.2f} pkgs")
+    for r in p.recipes:
+        mins = f"{r.minutes} min" if r.minutes else ""
+        con.print(f"  • {r.title}  [dim]{mins} {', '.join(r.tags[:3])}[/]")
+    t = Table(show_edge=False, pad_edge=False)
+    for c in ("item", "need", "on hand", "buy", "leftover", "$", "used by", "note"):
+        t.add_column(c)
+    for l in p.lines:
+        shared = len(l.used_by) > 1
+        t.add_row(f"[green]{l.item}[/]" if shared else l.item,
+                  _amt(l.need, l.base_unit), _amt(l.on_hand, l.base_unit) if l.on_hand else "",
+                  str(l.packages) if l.packages else "—",
+                  _amt(l.leftover, l.base_unit) if l.leftover > 1e-6 else "",
+                  f"{l.cost:.2f}" if l.cost else "", ", ".join(l.used_by), l.note)
+    con.print(t)
+    con.print("[dim]green = shared across recipes[/]")
+
+
+@app.command()
+def demo(k: int = typer.Option(3, "-k")):
+    """Run the planner on built-in sample recipes."""
+    from .sample import PACKAGES, RECIPES
+    prefs = {"s1": 0.8, "s3": 0.5, "s6": 0.4}
+    _show_plan(run_plan(RECIPES, k, prefs, PACKAGES, staples={"all-purpose flour"}),
+               "Sample plan")
+
+
+@app.command()
+def tools():
+    """List tool names exposed by the NYT and HEB MCP servers."""
+    from .sources import heb, nyt
+    for name, mod in (("NYT", nyt), ("HEB", heb)):
+        try:
+            with mod.server() as s:
+                con.print(f"[bold]{name}[/]: {', '.join(s.tools())}")
+        except Exception as e:
+            con.print(f"[red]{name}: {e}[/]")
+
+
+@app.command()
+def sync(pages: int = 5, offline_parse: bool = False):
+    """Pull your NYT Cooking saved recipes and parse their ingredients."""
+    from .sources import nyt
+    conn = db.connect()
+    with nyt.server() as s:
+        saved = nyt.list_saved(s, pages)
+        con.print(f"{len(saved)} saved recipes")
+        for item in saved:
+            rid = str(item.get("id") or item.get("recipe_id"))
+            r = nyt.get(s, rid)
+            db.upsert_recipe(conn, r, saved=True)
+            parsed = normalize.parse_lines(conn, r["ingredient_lines"], use_llm=not offline_parse)
+            db.set_ingredients(conn, r["id"], parsed)
+            conn.commit()
+            con.print(f"  ✓ {r['title']} ({len(parsed)} ingredients)")
+
+
+@app.command("plan")
+def plan_cmd(k: int = typer.Option(4, "-k", help="number of recipes"),
+             pool: int = typer.Option(30, help="top-N recipes by preference to consider"),
+             max_minutes: Optional[int] = None,
+             include: list[str] = typer.Option([], help="recipe id to force in"),
+             waste_weight: float = 1.5, cost_weight: float = 0.05):
+    """Pick k recipes that share ingredients and print the shopping list."""
+    conn = db.connect()
+    prefs = learn.recipe_preferences(conn)
+    recipes = catalog.load_recipes(conn, max_minutes)
+    recipes.sort(key=lambda r: prefs.get(r.id, 0), reverse=True)
+    forced = [r for r in recipes if r.id in include]
+    candidates = forced + [r for r in recipes if r not in forced][:pool]
+    p = run_plan(candidates, k, prefs, catalog.load_packages(conn), catalog.load_pantry(conn),
+                 catalog.load_staples(conn), Weights(waste_weight, cost_weight), include)
+    cur = conn.execute("INSERT INTO plan (score) VALUES (?)", (p.score,))
+    conn.executemany("INSERT INTO plan_recipe VALUES (?,?)",
+                     [(cur.lastrowid, r.id) for r in p.recipes])
+    conn.commit()
+    _show_plan(p, f"Plan #{cur.lastrowid}")
+
+
+def _load_plan(conn, plan_id: int):
+    ids = [r[0] for r in conn.execute("SELECT recipe_id FROM plan_recipe WHERE plan_id=?", (plan_id,))]
+    if not ids:
+        raise typer.BadParameter(f"no plan #{plan_id}")
+    recipes = [r for r in catalog.load_recipes(conn) if r.id in ids]
+    return run_plan(recipes, len(recipes), {}, catalog.load_packages(conn),
+                    catalog.load_pantry(conn), catalog.load_staples(conn))
+
+
+@app.command()
+def match(plan_id: int):
+    """Find HEB products for any ingredient in the plan without a saved product."""
+    from .sources import heb
+    conn = db.connect()
+    p = _load_plan(conn, plan_id)
+    known = {r["item"] for r in conn.execute("SELECT item FROM sku_pref")}
+    missing = [l for l in p.lines if l.item not in known and l.packages]
+    with heb.server() as s:
+        for l in missing:
+            pick = heb.choose_product(s, l.item, f"{l.need:.0f} {l.base_unit}")
+            if not pick:
+                con.print(f"  [yellow]? {l.item}: no products found[/]")
+                continue
+            conn.execute(
+                """INSERT OR REPLACE INTO sku_pref (item, product_id, sku_id, name, pkg_qty,
+                   pkg_unit, price, confidence) VALUES (?,?,?,?,?,?,?,0.5)""",
+                (l.item, pick["product_id"], pick["sku_id"], pick["name"], pick["pkg_qty"],
+                 units.canon(pick["pkg_unit"]), pick["price"]))
+            conn.commit()
+            con.print(f"  ✓ {l.item} → {pick['name']} ({pick['pkg_qty']} {pick['pkg_unit']}, "
+                      f"${pick['price']}) [dim]{pick['reason']}[/]")
+    con.print("Re-run [bold]plan[/] to re-optimize with real package sizes.")
+
+
+@app.command()
+def cart(plan_id: int, yes: bool = typer.Option(False, "--yes", help="skip the prompt")):
+    """Show what would be added to your HEB cart, then add it once you approve."""
+    from .sources import heb
+    conn = db.connect()
+    p = _load_plan(conn, plan_id)
+    prefs = {r["item"]: r for r in conn.execute("SELECT * FROM sku_pref")}
+    adds, skipped = [], []
+    for l in p.lines:
+        if not l.packages:
+            continue
+        sp = prefs.get(l.item)
+        (adds if sp else skipped).append((l, sp))
+    t = Table(title=f"Add to HEB cart (plan #{plan_id})", show_edge=False)
+    for c in ("qty", "product", "for"):
+        t.add_column(c)
+    for l, sp in adds:
+        t.add_row(str(l.packages), sp["name"] or sp["product_id"], l.item)
+    con.print(t)
+    if skipped:
+        con.print(f"[yellow]No product yet for: {', '.join(l.item for l, _ in skipped)} "
+                  f"(run `mealagent match {plan_id}`)[/]")
+    if not adds:
+        return
+    if not yes and not typer.confirm(f"Add {len(adds)} items to your HEB cart?"):
+        raise typer.Abort()
+    with heb.server() as s:
+        heb.cart_add_many(s, [{"product_id": sp["product_id"], "sku_id": sp["sku_id"],
+                               "quantity": l.packages} for l, sp in adds])
+    conn.executemany(
+        "INSERT INTO cart_event (plan_id, item, product_id, qty, action) VALUES (?,?,?,?,'proposed')",
+        [(plan_id, l.item, sp["product_id"], l.packages) for l, sp in adds])
+    for l in p.lines:                                 # leftovers become pantry stock
+        if l.leftover > 0:
+            conn.execute(
+                """INSERT INTO pantry (item, qty, unit, expires_on) VALUES (?,?,?,date('now','+7 days'))
+                   ON CONFLICT(item) DO UPDATE SET qty=excluded.qty, unit=excluded.unit,
+                   expires_on=excluded.expires_on, updated_at=CURRENT_TIMESTAMP""",
+                (l.item, l.leftover, l.base_unit))
+    conn.execute("UPDATE plan SET status='carted' WHERE id=?", (plan_id,))
+    conn.commit()
+    con.print("[green]Added. Review it on heb.com, then run `mealagent review "
+              f"{plan_id}` so it learns from your edits.[/]")
+
+
+@app.command()
+def review(plan_id: int):
+    """Compare the HEB cart with what was proposed: kept items gain confidence, removed ones are noted."""
+    from .sources import heb
+    conn = db.connect()
+    proposed = conn.execute(
+        "SELECT item, product_id FROM cart_event WHERE plan_id=? AND action='proposed'",
+        (plan_id,)).fetchall()
+    with heb.server() as s:
+        in_cart = {str(c.get("product_id") or c.get("id") or c.get("productId"))
+                   for c in heb.cart_contents(s)}
+    for row in proposed:
+        action = "kept" if row["product_id"] in in_cart else "removed"
+        learn.record_cart_feedback(conn, plan_id, row["item"], row["product_id"], action)
+        con.print(f"  {action:8} {row['item']}")
+    con.print("[dim]Swapped a product? Pin your choice with `mealagent prefer ITEM PRODUCT_ID`.[/]")
+
+
+@app.command()
+def prefer(item: str, product_id: str, pkg_qty: Optional[float] = None,
+           pkg_unit: Optional[str] = None, price: Optional[float] = None, name: Optional[str] = None):
+    """Pin the HEB product you want for an ingredient."""
+    conn = db.connect()
+    conn.execute("INSERT OR IGNORE INTO ingredient (item) VALUES (?)", (item,))
+    learn.record_cart_feedback(conn, None, item, "", "swapped", {
+        "product_id": product_id, "name": name, "pkg_qty": pkg_qty,
+        "pkg_unit": units.canon(pkg_unit) if pkg_unit else None, "price": price})
+    con.print(f"✓ {item} → {product_id}")
+
+
+@app.command()
+def cooked(recipe_id: str, rating: Optional[int] = typer.Option(None, "-r", min=1, max=5),
+           again: Optional[bool] = typer.Option(None, "--again/--not-again"),
+           skipped: bool = False, plan_id: Optional[int] = None):
+    """Log that you cooked (or skipped) a recipe."""
+    learn.log_cooked(db.connect(), recipe_id, plan_id, not skipped, rating, again)
+    con.print("✓ logged")
+
+
+@app.command()
+def pantry(item: Optional[str] = typer.Argument(None), qty: Optional[float] = None,
+           unit: str = "ea", staple: Optional[bool] = typer.Option(None, "--staple/--not-staple")):
+    """Show the pantry, or set an item's quantity (0 = out of it)."""
+    conn = db.connect()
+    if item is None:
+        for r in conn.execute("SELECT * FROM pantry ORDER BY item"):
+            con.print(f"  {r['item']}: {r['qty']:g} {r['unit']}  [dim]{r['expires_on'] or ''}[/]")
+        return
+    conn.execute("INSERT OR IGNORE INTO ingredient (item) VALUES (?)", (item,))
+    if staple is not None:
+        conn.execute("UPDATE ingredient SET staple=? WHERE item=?", (int(staple), item))
+    if qty is not None:
+        amt, base = units.to_base(qty, unit)
+        conn.execute(
+            """INSERT INTO pantry (item, qty, unit) VALUES (?,?,?) ON CONFLICT(item) DO UPDATE
+               SET qty=excluded.qty, unit=excluded.unit, updated_at=CURRENT_TIMESTAMP""",
+            (item, amt, base))
+    conn.commit()
+    con.print("✓")
+
+
+if __name__ == "__main__":
+    app()

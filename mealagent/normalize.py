@@ -1,0 +1,107 @@
+"""Turn raw ingredient lines into {item, qty, unit, optional, perishable, staple}.
+
+Claude does the parsing in batches (it's very good at "1 (15-ounce) can chickpeas,
+drained and rinsed"), and every result is cached in SQLite so a line is only ever
+parsed once. A small regex parser is the offline fallback and is used in tests.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+from fractions import Fraction
+
+from . import units
+
+MODEL = os.environ.get("MEALAGENT_MODEL", "claude-sonnet-5-5")
+
+SYSTEM = """You normalize recipe ingredient lines for a grocery shopping list.
+For each input line return an object with:
+  item: short canonical grocery name, singular, lowercase, no prep words
+        ("2 garlic cloves, minced" -> "garlic"; "kosher salt" -> "kosher salt";
+         "1 (15-oz) can chickpeas" -> "chickpeas")
+  qty: number or null       unit: one of g, kg, oz, lb, ml, l, tsp, tbsp, cup,
+        fl oz, ea, clove, bunch, can, head, sprig, stalk, slice, package, pinch
+        (for "1 (15-ounce) can" use qty 1, unit "can")
+  optional: true if the line says optional / to taste / for serving / garnish
+  perishable: false for dry goods, oils, spices, canned and frozen goods
+  staple: true for things most kitchens keep (salt, pepper, oil, flour, sugar,
+          common spices, butter)
+Return ONLY a JSON array, same order and length as the input."""
+
+_UNICODE_FRAC = {"½": "1/2", "⅓": "1/3", "⅔": "2/3", "¼": "1/4", "¾": "3/4",
+                 "⅛": "1/8", "⅜": "3/8", "⅝": "5/8", "⅞": "7/8"}
+_QTY = r"(\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?)"
+_LINE = re.compile(rf"^\s*{_QTY}?(?:\s*(?:to|-|–)\s*{_QTY})?\s*([a-zA-Z.]+)?\s*(.*)$")
+_STAPLES = {"salt", "kosher salt", "black pepper", "pepper", "olive oil", "vegetable oil",
+            "flour", "sugar", "butter", "water", "neutral oil", "canola oil"}
+
+
+def _num(s: str | None) -> float | None:
+    if not s:
+        return None
+    return float(sum(Fraction(p) for p in s.split()))
+
+
+def parse_line_fallback(raw: str) -> dict:
+    s = raw
+    for k, v in _UNICODE_FRAC.items():
+        s = s.replace(k, f" {v}")
+    s = re.sub(r"\([^)]*\)", "", s)                        # drop "(15-ounce)" asides
+    m = _LINE.match(s)
+    qty_lo, qty_hi, maybe_unit, rest = m.groups() if m else (None, None, None, s)
+    qty = _num(qty_hi) or _num(qty_lo)                       # ranges: buy for the high end
+    unit = units.canon(maybe_unit)
+    if maybe_unit and units.dimension(unit).startswith("count:") and unit not in units.COUNT:
+        rest, unit = f"{maybe_unit} {rest}", "ea"            # it was a word, not a unit
+    item = rest.split(",")[0]
+    item = re.sub(r"\b(fresh|chopped|minced|diced|sliced|large|small|medium|"
+                  r"finely|roughly|thinly|grated|peeled|plus more|of)\b", "", item, flags=re.I)
+    item = re.sub(r"\s+", " ", item).strip().lower()
+    if item.endswith("es") and item[:-2] in ("tomato", "potato"):
+        item = item[:-2]
+    elif item.endswith("s") and not item.endswith("ss") and len(item) > 3:
+        item = item[:-1]
+    low = raw.lower()
+    return {"raw": raw, "item": item or None, "qty": qty, "unit": unit,
+            "optional": any(w in low for w in ("optional", "to taste", "for serving", "garnish")),
+            "perishable": True, "staple": item in _STAPLES}
+
+
+def _parse_with_claude(lines: list[str]) -> list[dict]:
+    import anthropic
+
+    client = anthropic.Anthropic()
+    msg = client.messages.create(
+        model=MODEL, max_tokens=4096, system=SYSTEM,
+        messages=[{"role": "user", "content": json.dumps(lines)}],
+    )
+    text = msg.content[0].text.strip()
+    text = text[text.find("["): text.rfind("]") + 1]
+    out = json.loads(text)
+    if len(out) != len(lines):
+        raise ValueError("parser returned a different number of lines")
+    for raw, p in zip(lines, out):
+        p["raw"] = raw
+        p["unit"] = units.canon(p.get("unit"))
+    return out
+
+
+def parse_lines(conn, lines: list[str], use_llm: bool = True, batch: int = 40) -> list[dict]:
+    """Parse lines, using the cache first, then Claude, then the regex fallback."""
+    cached = {r["raw"]: json.loads(r["json"]) for r in conn.execute(
+        f"SELECT raw, json FROM parse_cache WHERE raw IN ({','.join('?' * len(lines))})",
+        lines)} if lines else {}
+    todo = [l for l in dict.fromkeys(lines) if l not in cached]
+    for i in range(0, len(todo), batch):
+        chunk = todo[i:i + batch]
+        try:
+            parsed = _parse_with_claude(chunk) if use_llm else [parse_line_fallback(l) for l in chunk]
+        except Exception:
+            parsed = [parse_line_fallback(l) for l in chunk]
+        for p in parsed:
+            cached[p["raw"]] = p
+            conn.execute("INSERT OR REPLACE INTO parse_cache (raw, json) VALUES (?,?)",
+                         (p["raw"], json.dumps(p)))
+    conn.commit()
+    return [cached[l] for l in lines]
