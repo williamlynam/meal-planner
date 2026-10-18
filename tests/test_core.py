@@ -127,3 +127,61 @@ def test_sync_skips_fully_parsed_recipes(monkeypatch):
     assert run().exit_code == 0 and fetched == ["1", "2"]
     assert run().exit_code == 0 and fetched == ["1", "2"]          # nothing left to do
     assert run("--refresh").exit_code == 0 and fetched[2:] == ["1", "2"]
+
+
+@pytest.mark.parametrize("raw,item,qty,unit", [
+    ("2 pounds boneless, skinless chicken thighs, cut into 1-inch cubes", "chicken thigh", 2, "lb"),
+    ("4 cups/32 ounces chicken broth", "chicken broth", 4, "cup"),
+    ("5 packed cups/5 ounces baby spinach", "baby spinach", 5, "cup"),
+])
+def test_fallback_parser_drops_modifiers_and_alternates(raw, item, qty, unit):
+    p = normalize.parse_line_fallback(raw)
+    assert p["item"] == item and p["qty"] == qty and p["unit"] == unit
+
+
+def test_combined_staples():
+    assert normalize.parse_line_fallback("Salt and black pepper")["staple"]
+    assert not normalize.parse_line_fallback("Salt and 2 limes")["staple"]
+
+
+def test_local_model_parses_one_line_per_request(monkeypatch):
+    import json
+
+    from mealagent import llm
+    calls = []
+
+    def fake(system, user, **kw):
+        calls.append((user, kw.get("json_mode")))
+        return json.dumps({"item": "Garlic", "qty": "6", "unit": "cloves", "optional": False,
+                           "perishable": True, "staple": True})
+
+    monkeypatch.setattr(llm, "PROVIDER", "ollama")
+    monkeypatch.setattr(llm, "complete", fake)
+    out = normalize._parse_with_llm(["6 garlic cloves", "1 lemon, for serving"])
+    assert [c[0] for c in calls] == ["6 garlic cloves", "1 lemon, for serving"]
+    assert calls[0][1] is normalize.LINE_SCHEMA
+    # numbers as strings, plural units and the small model's staple guess are corrected
+    assert out[0] == {**out[0], "item": "garlic", "qty": 6.0, "unit": "clove", "staple": False}
+
+
+def test_odd_units_become_ea():
+    p = normalize._tidy("1 lemon", {"item": "lemon", "qty": 1, "unit": "lemon"})
+    assert p["unit"] == "ea"
+
+
+@pytest.mark.parametrize("raw,unit,want", [
+    ("6 garlic cloves, thinly sliced", "slice", "clove"),
+    ("2 medium leeks, trimmed and sliced", "slice", "ea"),
+    ("1 (1-inch) piece fresh ginger, peeled", "piece", "piece"),
+    ("1 large russet potato, cut into pieces", "piece", "ea"),
+    ("1 (15-ounce) can black beans, rinsed", "can", "can"),
+])
+def test_prep_words_are_not_units(raw, unit, want):
+    assert normalize._tidy(raw, {"item": "x", "qty": 1, "unit": unit})["unit"] == want
+
+
+def test_unmatched_ingredients_are_not_free():
+    pkgs = {"cilantro": P(1, "bunch", 0.6), "lime": P(1, "ea", 0.35), "x": P(1, "ea", 5.0)}
+    known = R("known", "Known", [I("cilantro", 1, "bunch"), I("lime", 1, "ea")])
+    unknown = R("unknown", "Unknown", [I(f"thing{i}", 1, "ea") for i in range(4)])
+    assert plan([known, unknown], 1, packages=pkgs).recipes[0].id == "known"

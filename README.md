@@ -65,6 +65,8 @@ mealagent cooked <recipe-id> -r 4 --again
 
 Other useful commands:
 
+- `mealagent sync --reparse` parses the recipes you already have again, for
+  example after switching models. It doesn't download anything.
 - `mealagent pantry parmesan --qty 4 --unit oz` records something on hand.
 - `mealagent pantry olive-oil --qty 0` means you're out, so buy it.
 - `mealagent pantry kosher-salt --staple` marks something you always have.
