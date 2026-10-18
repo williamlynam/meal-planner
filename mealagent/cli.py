@@ -158,22 +158,17 @@ def login_nyt(cookie: str = typer.Option(..., prompt="NYT-S cookie value", hide_
 
 @login_app.command("heb")
 def login_heb():
-    """Open a browser window to sign in to heb.com; the session is saved for cart access."""
-    from .sources import heb
-    con.print("A browser window will open. Sign in to heb.com there (you have 5 minutes).")
-    with heb.server() as s:
-        for _ in range(5):
-            res = heb.login(s)
-            status = res.get("status") if isinstance(res, dict) else None
-            if status == "success":
-                con.print("[green]HEB login saved.[/]")
-                return
-            if status != "human_action_required":
-                raise typer.Exit(con.print(f"[red]HEB login failed:[/] {res}") or 1)
-            typer.prompt(f"Finish the {res.get('action', 'login')} step in the browser, "
-                         "then press Enter", default="", show_default=False)
-    con.print("[red]HEB login didn't finish. Run `mealagent login heb` again.[/]")
-    raise typer.Exit(1)
+    """Sign in to heb.com in your own Chrome (or Edge); the session is saved for cart access."""
+    from .sources import heb_session
+    con.print("A browser window will open on H-E-B's sign-in page. Sign in there.")
+    state = heb_session.login(lambda: typer.prompt(
+        "When you're signed in, press Enter here", default="", show_default=False))
+    if heb_session.signed_in(state):
+        con.print("[green]HEB login saved.[/]")
+    else:
+        con.print("[red]Didn't see an H-E-B sign-in. Run `mealagent login heb` again "
+                  "and finish signing in before pressing Enter.[/]")
+        raise typer.Exit(1)
 
 
 @app.command()

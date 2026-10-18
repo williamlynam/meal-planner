@@ -110,3 +110,25 @@ def test_ollama_provider(monkeypatch):
     assert llm.complete("sys", "user") == "[1, 2]"
     assert sent["url"].endswith("/api/chat") and sent["body"]["model"] == "qwen3:4b"
     assert sent["body"]["messages"][0] == {"role": "system", "content": "sys"}
+
+
+def test_heb_session_state(tmp_path, monkeypatch):
+    import json
+    import time
+
+    from mealagent.sources import heb_session as hs
+    monkeypatch.setattr(hs, "AUTH_PATH", tmp_path / "auth.json")
+    token = lambda secs: json.dumps({"renewTime": (time.time() + secs) * 1000})
+
+    class Ctx:
+        def storage_state(self):
+            return {"cookies": [{"name": "sat", "domain": ".heb.com", "expires": -1}],
+                    "origins": [{"origin": "https://accounts.heb.com", "localStorage": []},
+                                {"origin": "https://www.heb.com",
+                                 "localStorage": [{"name": "reese84", "value": token(600)}]}]}
+
+    state = hs._save(Ctx())
+    assert state["origins"][0]["origin"] == "https://www.heb.com"   # the server reads origins[0]
+    assert hs.load() == state and hs.signed_in(state) and hs._reese84_ok(state)
+    stale = {"origins": [{"localStorage": [{"name": "reese84", "value": token(30)}]}]}
+    assert not hs._reese84_ok(stale) and not hs.signed_in({"cookies": []})
