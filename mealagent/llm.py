@@ -14,12 +14,13 @@ OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/")
 DEFAULT_MODEL = {"anthropic": "claude-sonnet-5-5", "ollama": "qwen3:4b"}
 MODEL = os.environ.get("MEALAGENT_MODEL") or DEFAULT_MODEL.get(PROVIDER, "")
 
-# Local models do better with fewer ingredient lines per request.
-PARSE_BATCH = 10 if PROVIDER == "ollama" else 40
+# Small local models drop or shift lines when given several at once, so they get one.
+PARSE_BATCH = 1 if PROVIDER == "ollama" else 40
 
 
-def complete(system: str, user: str, max_tokens: int = 4096, json_mode: bool = False) -> str:
-    """Return the model's text reply. json_mode asks Ollama to emit valid JSON only."""
+def complete(system: str, user: str, max_tokens: int = 4096, json_mode: bool | dict = False) -> str:
+    """Return the model's text reply. json_mode asks Ollama to emit valid JSON only;
+    pass a JSON schema instead of True to make it follow that schema."""
     if PROVIDER == "ollama":
         return _ollama(system, user, max_tokens, json_mode)
     if PROVIDER != "anthropic":
@@ -32,7 +33,7 @@ def complete(system: str, user: str, max_tokens: int = 4096, json_mode: bool = F
     return msg.content[0].text
 
 
-def _ollama(system: str, user: str, max_tokens: int, json_mode: bool = False) -> str:
+def _ollama(system: str, user: str, max_tokens: int, json_mode: bool | dict = False) -> str:
     import httpx
 
     body = {"model": MODEL, "stream": False, "think": False,
@@ -40,7 +41,7 @@ def _ollama(system: str, user: str, max_tokens: int, json_mode: bool = False) ->
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": user}]}
     if json_mode:
-        body["format"] = "json"
+        body["format"] = json_mode if isinstance(json_mode, dict) else "json"
     res = httpx.post(f"{OLLAMA_URL}/api/chat", timeout=600, json=body)
     res.raise_for_status()
     msg = res.json()["message"]

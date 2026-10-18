@@ -85,9 +85,8 @@ def tools():
 @app.command()
 def doctor():
     """Check that keys, MCP servers, tool names and logins are all in place."""
-    import shutil
-
     from .sources import heb, nyt
+    from .sources.mcp_client import find_exe
     ok = True
 
     def row(good: bool, what: str, fix: str = "") -> None:
@@ -105,7 +104,7 @@ def doctor():
             ("NYT", nyt, [nyt.T_SEARCH, nyt.T_GET, nyt.T_SAVED], nyt.auth_status),
             ("HEB", heb, [heb.T_SEARCH, heb.T_CART_GET, heb.T_CART_ADD_MANY], heb.session_status)):
         exe = mod.CMD.split()[0].strip('"')
-        if not shutil.which(exe):
+        if not find_exe(exe):
             row(False, f"{name} server `{exe}` found", "run setup.ps1, or pip install -e .\\[live]")
             continue
         try:
@@ -182,13 +181,17 @@ def login_heb():
 
 @app.command()
 def sync(pages: int = 5, offline_parse: bool = False,
-         refresh: bool = typer.Option(False, help="re-download recipes already synced")):
+         refresh: bool = typer.Option(False, help="re-download recipes already synced"),
+         reparse: bool = typer.Option(False, help="re-parse stored recipes with the model, no download")):
     """Pull your NYT Cooking saved recipes and parse their ingredients.
 
     Safe to stop with Ctrl+C: each recipe is saved as it finishes, and the next
     run skips recipes that are already fully parsed."""
-    from .sources import nyt
     conn = db.connect()
+    if reparse:
+        _reparse(conn)
+        return
+    from .sources import nyt
     done = {r[0] for r in conn.execute(
         """SELECT recipe_id FROM recipe_ingredient GROUP BY recipe_id
            HAVING SUM(raw NOT IN (SELECT raw FROM parse_cache)) = 0""")}
@@ -205,6 +208,29 @@ def sync(pages: int = 5, offline_parse: bool = False,
             db.set_ingredients(conn, r["id"], parsed)
             conn.commit()
             con.print(f"  ✓ {r['title']} ({len(parsed)} ingredients)")
+
+
+def _reparse(conn) -> None:
+    """Parse every stored recipe again, ignoring the cache, then drop product picks
+    for item names that no longer appear and that you never confirmed."""
+    recipes = conn.execute(
+        """SELECT r.id, r.title FROM recipe r
+           WHERE EXISTS (SELECT 1 FROM recipe_ingredient i WHERE i.recipe_id = r.id)""").fetchall()
+    for r in recipes:
+        lines = [x["raw"] for x in conn.execute(
+            "SELECT raw FROM recipe_ingredient WHERE recipe_id=? ORDER BY line_no", (r["id"],))]
+        conn.execute(f"DELETE FROM parse_cache WHERE raw IN ({','.join('?' * len(lines))})", lines)
+        parsed = normalize.parse_lines(conn, lines)
+        db.set_ingredients(conn, r["id"], parsed)
+        conn.commit()
+        con.print(f"  ✓ {r['title']} ({len(parsed)} ingredients)")
+    gone = conn.execute(
+        """DELETE FROM sku_pref WHERE confidence <= 0.5
+           AND item NOT IN (SELECT item FROM recipe_ingredient WHERE item IS NOT NULL)""").rowcount
+    conn.commit()
+    if gone:
+        con.print(f"[dim]Dropped {gone} product picks for item names that changed; "
+                  "run `match` again on your next plan.[/]")
 
 
 @app.command("plan")
@@ -245,16 +271,24 @@ def match(plan_id: int):
     conn = db.connect()
     p = _load_plan(conn, plan_id)
     known = {r["item"] for r in conn.execute("SELECT item FROM sku_pref")}
-    missing = [l for l in p.lines if l.item not in known and l.packages]
+    # One pick per item: "1 onion" and "1/2 cup onion" are two lines but one product.
+    missing: dict = {}
+    for l in p.lines:
+        if l.item not in known and l.packages:
+            missing.setdefault(l.item, l)
     with heb.server() as s:
-        for l in missing:
+        for l in missing.values():
             try:
                 pick = heb.choose_product(s, l.item, f"{l.need:.0f} {l.base_unit}")
+            except heb.AuthRequired as e:                # every other item would fail the same way
+                con.print(f"[red]{e}[/]")
+                raise typer.Exit(1)
             except Exception as e:                       # one bad item shouldn't stop the rest
                 con.print(f"  [yellow]? {l.item}: skipped ({e})[/]")
                 continue
             if not pick:
-                con.print(f"  [yellow]? {l.item}: no products found[/]")
+                con.print(f"  [yellow]? {l.item}: no matching product; pin one with "
+                          f"`mealagent prefer {l.item} PRODUCT_ID`[/]")
                 continue
             conn.execute(
                 """INSERT OR REPLACE INTO sku_pref (item, product_id, sku_id, name, pkg_qty,

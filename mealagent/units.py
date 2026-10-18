@@ -20,7 +20,7 @@ COUNT = {"ea", "clove", "bunch", "can", "head", "sprig", "stalk", "slice",
 ALIASES = {"tablespoons": "tbsp", "tbs": "tbsp", "t": "tbsp", "teaspoons": "tsp",
            "cups": "cup", "c": "cup", "ounces": "oz", "pounds": "lb", "lbs": "lb",
            "grams": "g", "kilograms": "kg", "milliliters": "ml", "liters": "l",
-           "cloves": "clove", "bunches": "bunch", "cans": "can", "heads": "head",
+           "cloves": "clove", "bunches": "bunch", "bundle": "bunch", "bundles": "bunch", "cans": "can", "heads": "head",
            "sprigs": "sprig", "stalks": "stalk", "slices": "slice", "pieces": "piece",
            "large": "ea", "medium": "ea", "small": "ea", "whole": "ea", "": "ea",
            None: "ea", "each": "ea", "fluid ounce": "fl oz", "fluid ounces": "fl oz"}

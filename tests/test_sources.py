@@ -167,3 +167,52 @@ def test_ollama_json_mode(monkeypatch):
     monkeypatch.setattr(httpx, "post", lambda url, json, timeout: sent.update(body=json) or Res())
     assert llm.complete("s", "u", json_mode=True) == '{"a": 1}'
     assert sent["body"]["format"] == "json"
+
+
+def test_heb_label_size_beats_model_reading(monkeypatch):
+    products = {"products": [{"sku": "1", "product_id": "10",
+                              "name": "H-E-B Crushed Red Pepper Spice, 1.5 oz", "price": 2.48}]}
+    s = FakeServer({heb.T_SEARCH: products})
+    from mealagent import llm
+    monkeypatch.setattr(llm, "complete", lambda *a, **kw: '{"index": 0, "pkg_qty": 1, "pkg_unit": "oz"}')
+    pick = heb.choose_product(s, "crushed red pepper", "1 tsp")
+    assert (pick["pkg_qty"], pick["pkg_unit"]) == (1.5, "oz")
+
+
+def test_heb_signed_out_search_is_not_an_empty_result():
+    s = FakeServer({heb.T_SEARCH: {"products": [], "auth_required_for_full_data": True,
+                                   "fallback_reason": "No authentication cookies available"}})
+    with pytest.raises(AuthRequired):
+        heb.search(s, "quinoa")
+
+
+@pytest.mark.parametrize("name,size", [
+    ("H-E-B Fresh Chopped Cilantro - Single Serve, .75 oz", (0.75, "oz")),
+    ("H-E-B Crushed Red Pepper Spice, 1.5 oz", (1.5, "oz")),
+    ("H-E-B Black Beans, 15 oz", (15.0, "oz")),
+])
+def test_heb_size_from_name(name, size):
+    assert heb._size_from({"name": name}) == size
+
+
+def test_heb_model_can_say_nothing_fits(monkeypatch):
+    s = FakeServer({heb.T_SEARCH: {"products": [
+        {"sku": "1", "product_id": "10", "name": "Tony Chachere's Instant Creole Roux Mix, 5 oz"}]}})
+    from mealagent import llm
+    monkeypatch.setattr(llm, "complete", lambda *a, **kw: '{"index": -1, "reason": "not curry roux"}')
+    assert heb.choose_product(s, "japanese curry roux", "1 package") is None
+
+
+def test_bundle_is_a_bunch():
+    from mealagent import units
+    assert units.canon("Bundle") == "bunch"
+    assert heb._size_from({"name": "Fresh Collard Greens, 1 Bundle"}) == (1.0, "bunch")
+
+
+def test_heb_keeps_model_count_for_produce_sold_each(monkeypatch):
+    s = FakeServer({heb.T_SEARCH: {"products": [
+        {"sku": "1", "product_id": "10", "name": "Fresh Yellow Onion, Avg. 0.6 lb", "price": 0.56}]}})
+    from mealagent import llm
+    monkeypatch.setattr(llm, "complete", lambda *a, **kw: '{"index": 0, "pkg_qty": 1, "pkg_unit": "ea"}')
+    pick = heb.choose_product(s, "onion", "1 ea")
+    assert (pick["pkg_qty"], pick["pkg_unit"]) == (1, "ea")

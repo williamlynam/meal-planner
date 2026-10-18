@@ -48,6 +48,9 @@ class Package:
     perishable: bool = True
 
 
+UNKNOWN_PRICE = 3.0      # $ per package for scoring, until any product has a price
+
+
 @dataclass
 class Weights:
     waste: float = 1.5
@@ -138,7 +141,11 @@ def score_set(recipes, prefs, packages, pantry, staples, w: Weights) -> tuple[fl
     lines = shopping_list(recipes, packages, pantry, staples)
     pref = sum(prefs.get(r.id, 0.0) for r in recipes)
     waste = sum(l.waste_frac for l in lines)
-    cost = sum(l.cost or 0 for l in lines)
+    # An item with no known price would otherwise count as free, which makes recipes
+    # full of unmatched ingredients look cheapest. Price those at a typical package.
+    prices = sorted(p.price for p in packages.values() if p.price is not None)
+    typical = prices[len(prices) // 2] if prices else UNKNOWN_PRICE
+    cost = sum(typical * l.packages if l.cost is None else l.cost for l in lines)
     tags = [t for r in recipes for t in r.tags]
     variety = (len(set(tags)) / len(tags)) if tags else 1.0
     return pref - w.waste * waste - w.cost * cost + w.variety * variety, lines

@@ -11,10 +11,19 @@ import asyncio
 import json
 import os
 import shlex
+import shutil
+import sys
 import threading
+from pathlib import Path
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+
+
+def find_exe(name: str) -> str | None:
+    """Find a server program on PATH, or next to this Python (the venv's Scripts
+    folder), so the app works without activating the venv first."""
+    return shutil.which(name) or shutil.which(name, path=str(Path(sys.executable).parent))
 
 
 class MCPServer:
@@ -24,7 +33,7 @@ class MCPServer:
 
     def __init__(self, command: str, env: dict[str, str] | None = None):
         parts = [a.strip('"') for a in shlex.split(command, posix=os.name != "nt")]  # keep Windows backslashes
-        self.params = StdioServerParameters(command=parts[0], args=parts[1:], env=env)
+        self.params = StdioServerParameters(command=find_exe(parts[0]) or parts[0], args=parts[1:], env=env)
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
         self._ready: asyncio.Future | None = None

@@ -14,9 +14,12 @@ from . import llm, units
 
 SYSTEM = """You normalize recipe ingredient lines for a grocery shopping list.
 For each input line return an object with:
-  item: short canonical grocery name, singular, lowercase, no prep words
+  item: short canonical grocery name, singular, lowercase, no prep words, but
+        keep words that change which product you'd buy
         ("2 garlic cloves, minced" -> "garlic"; "kosher salt" -> "kosher salt";
-         "1 (15-oz) can chickpeas" -> "chickpeas")
+         "1 (15-oz) can chickpeas" -> "chickpeas"; "1 pound ground beef" ->
+         "ground beef"; "10 ounces frozen peas" -> "frozen peas";
+         "2 tablespoons white miso" -> "white miso")
   qty: number or null       unit: one of g, kg, oz, lb, ml, l, tsp, tbsp, cup,
         fl oz, ea, clove, bunch, can, head, sprig, stalk, slice, package, pinch
         (for "1 (15-ounce) can" use qty 1, unit "can")
@@ -26,12 +29,22 @@ For each input line return an object with:
           common spices, butter)
 Return ONLY a JSON array, same order and length as the input."""
 
+# For a local model: one line per request, held to this shape by Ollama.
+ONE_LINE = SYSTEM.split("Return ONLY")[0] + "The input is ONE line. Return ONLY its JSON object."
+LINE_SCHEMA = {"type": "object", "required": ["item", "qty", "unit", "optional", "perishable", "staple"],
+               "properties": {"item": {"type": "string"}, "qty": {"type": ["number", "null"]},
+                              "unit": {"type": ["string", "null"]}, "optional": {"type": "boolean"},
+                              "perishable": {"type": "boolean"}, "staple": {"type": "boolean"}}}
+
 _UNICODE_FRAC = {"½": "1/2", "⅓": "1/3", "⅔": "2/3", "¼": "1/4", "¾": "3/4",
                  "⅛": "1/8", "⅜": "3/8", "⅝": "5/8", "⅞": "7/8"}
 _QTY = r"(\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?)"
 _LINE = re.compile(rf"^\s*{_QTY}?(?:\s*(?:to|-|–)\s*{_QTY})?\s*([a-zA-Z.]+)?\s*(.*)$")
 _STAPLES = {"salt", "kosher salt", "black pepper", "pepper", "olive oil", "vegetable oil",
-            "flour", "sugar", "butter", "water", "neutral oil", "canola oil"}
+            "flour", "sugar", "butter", "water", "neutral oil", "canola oil",
+            "sea salt", "flaky salt", "extra-virgin olive oil", "unsalted butter",
+            "all-purpose flour", "granulated sugar", "salt and pepper", "salt and black pepper", "oil"}
+_MODIFIERS = r"boneless|skinless|bone-in|skin-on|fresh|freshly ground|packed|loosely packed|about"
 
 
 def _num(s: str | None) -> float | None:
@@ -45,6 +58,8 @@ def parse_line_fallback(raw: str) -> dict:
     for k, v in _UNICODE_FRAC.items():
         s = s.replace(k, f" {v}")
     s = re.sub(r"\([^)]*\)", "", s)                        # drop "(15-ounce)" asides
+    s = re.sub(rf"\b({_MODIFIERS})\b,?", "", s, flags=re.I)     # "boneless, skinless chicken"
+    s = re.sub(rf"(?<=[a-zA-Z])\s*/\s*{_QTY}\s*[a-zA-Z.]+", "", s, count=1)  # "4 cups/32 ounces" -> "4 cups"
     m = _LINE.match(s)
     qty_lo, qty_hi, maybe_unit, rest = m.groups() if m else (None, None, None, s)
     qty = _num(qty_hi) or _num(qty_lo)                       # ranges: buy for the high end
@@ -53,7 +68,7 @@ def parse_line_fallback(raw: str) -> dict:
         rest, unit = f"{maybe_unit} {rest}", "ea"            # it was a word, not a unit
     item = rest.split(",")[0]
     item = re.sub(r"\b(fresh|chopped|minced|diced|sliced|large|small|medium|"
-                  r"finely|roughly|thinly|grated|peeled|plus more|of)\b", "", item, flags=re.I)
+                  r"finely|roughly|thinly|grated|peeled|plus more|of|to taste)\b", "", item, flags=re.I)
     item = re.sub(r"\s+", " ", item).strip().lower()
     if item.endswith("es") and item[:-2] in ("tomato", "potato"):
         item = item[:-2]
@@ -62,19 +77,50 @@ def parse_line_fallback(raw: str) -> dict:
     low = raw.lower()
     return {"raw": raw, "item": item or None, "qty": qty, "unit": unit,
             "optional": any(w in low for w in ("optional", "to taste", "for serving", "garnish")),
-            "perishable": True, "staple": item in _STAPLES}
+            "perishable": True, "staple": _is_staple(item)}
+
+
+def _is_staple(item: str | None) -> bool:
+    """"salt and black pepper" is a staple when every part is."""
+    return bool(item) and all(part in _STAPLES for part in re.split(r"\s+(?:and|or)\s+", item))
+
+
+def _tidy(raw: str, p: dict) -> dict:
+    """Fix what models get wrong in ways that cost money: odd units and staple guesses."""
+    p["raw"] = raw
+    p["item"] = (p.get("item") or "").strip().lower() or None
+    unit = units.canon(p.get("unit"))
+    if unit not in units.MASS and unit not in units.VOLUME and unit not in units.COUNT:
+        unit = "ea"                                      # "lemon", "taste", "packed cup"...
+    if unit in units.COUNT and unit != "ea":
+        # Models read prep words as units ("6 garlic cloves, thinly sliced" -> slice).
+        # Keep a count unit only if the line names it before its first comma.
+        head = re.sub(r"\([^)]*\)", "", raw.split(",")[0]).lower()
+        if not re.search(rf"\b{unit}(e?s)?\b", head):
+            unit = next((u for u in units.COUNT if u != "ea" and re.search(rf"\b{u}(e?s)?\b", head)), "ea")
+    p["unit"] = unit
+    try:
+        p["qty"] = float(p["qty"]) if p.get("qty") is not None else None
+    except (TypeError, ValueError):
+        p["qty"] = None
+    if llm.PROVIDER == "ollama":
+        # Small models call garlic and rice staples, which would leave them off the
+        # list. Use the fixed list; `review` learns the rest from your cart edits.
+        p["staple"] = _is_staple(p["item"])
+    return p
 
 
 def _parse_with_llm(lines: list[str]) -> list[dict]:
+    if llm.PROVIDER == "ollama":
+        # JSON mode keeps a small model from writing out its reasoning instead of answering.
+        return [_tidy(l, json.loads(llm.complete(ONE_LINE, l, max_tokens=300, json_mode=LINE_SCHEMA)))
+                for l in lines]
     text = llm.complete(SYSTEM, json.dumps(lines)).strip()
     text = text[text.find("["): text.rfind("]") + 1]
     out = json.loads(text)
     if len(out) != len(lines):
         raise ValueError("parser returned a different number of lines")
-    for raw, p in zip(lines, out):
-        p["raw"] = raw
-        p["unit"] = units.canon(p.get("unit"))
-    return out
+    return [_tidy(raw, p) for raw, p in zip(lines, out)]
 
 
 def parse_lines(conn, lines: list[str], use_llm: bool = True, batch: int = llm.PARSE_BATCH) -> list[dict]:
