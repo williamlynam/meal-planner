@@ -1,8 +1,10 @@
-"""HEB via the community texas-grocery-mcp server.
+"""HEB via the community texas-grocery-mcp server
+(github.com/mgwalkerjr95/texas-grocery-mcp).
 
-Product search works without login. Cart writes need an authenticated HEB
-session (the server handles it with Playwright), and HEB's bot check expires
-roughly every 11 minutes, so do cart writes in one burst right after login.
+Product search works without login but needs a store (HEB_STORE_ID; find yours
+with `mealagent stores <zip>`). Cart reads and writes need an HEB session,
+created once with `mealagent login heb`, which opens a browser window for you to
+sign in. The server refreshes HEB's short-lived bot check on its own.
 
 Nothing here writes to the cart without an explicit approve step in the CLI.
 """
@@ -19,6 +21,9 @@ CMD = os.environ.get("HEB_MCP_COMMAND", "texas-grocery-mcp")
 T_SEARCH = os.environ.get("HEB_TOOL_SEARCH", "product_search")
 T_CART_GET = os.environ.get("HEB_TOOL_CART_GET", "cart_get")
 T_CART_ADD_MANY = os.environ.get("HEB_TOOL_CART_ADD_MANY", "cart_add_many")
+T_STORES = os.environ.get("HEB_TOOL_STORES", "store_search")
+T_SESSION_REFRESH = os.environ.get("HEB_TOOL_SESSION_REFRESH", "session_refresh")
+T_SESSION_STATUS = os.environ.get("HEB_TOOL_SESSION_STATUS", "session_status")
 STORE_ID = os.environ.get("HEB_STORE_ID")                 # your usual store
 MODEL = os.environ.get("MEALAGENT_MODEL", "claude-sonnet-5-5")
 
@@ -34,7 +39,10 @@ product name or size field (e.g. "15 oz can" -> 1 can; "1 lb bag" -> 1 lb;
 
 
 def server() -> MCPServer:
-    return MCPServer(CMD, env={**os.environ})
+    env = {**os.environ}
+    if STORE_ID:
+        env.setdefault("HEB_DEFAULT_STORE", STORE_ID)        # the server's own setting
+    return MCPServer(CMD, env=env)
 
 
 def _products(res) -> list[dict]:
@@ -60,7 +68,7 @@ def _price(p: dict) -> float | None:
 
 
 def search(srv: MCPServer, query: str, limit: int = 8) -> list[dict]:
-    args = {"query": query, "limit": limit}
+    args = {"query": query, "limit": limit, "fields": ["standard"]}   # standard adds brand and size
     if STORE_ID:
         args["store_id"] = STORE_ID
     return _products(srv.call(T_SEARCH, **args))[:limit]
@@ -84,7 +92,7 @@ def choose_product(srv: MCPServer, item: str, need_desc: str) -> dict | None:
     p = products[int(pick["index"])]
     return {
         "product_id": str(p.get("product_id") or p.get("id") or p.get("productId")),
-        "sku_id": str(p.get("sku_id") or p.get("skuId") or "") or None,
+        "sku_id": str(p.get("sku") or p.get("sku_id") or p.get("skuId") or "") or None,
         "name": p.get("name"),
         "pkg_qty": float(pick["pkg_qty"]),
         "pkg_unit": pick["pkg_unit"],
@@ -104,5 +112,22 @@ def cart_contents(srv: MCPServer) -> list[dict]:
 
 
 def cart_add_many(srv: MCPServer, items: list[dict]) -> object:
-    """items: [{"product_id", "sku_id", "quantity"}]. Requires an authenticated session."""
-    return srv.call(T_CART_ADD_MANY, items=items)
+    """items: [{"product_id", "sku_id", "quantity"}]. Requires an authenticated session.
+
+    The server previews unless confirm=True. Only call this after the user has
+    approved the list (the `cart` command asks first)."""
+    return srv.call(T_CART_ADD_MANY, items=items, confirm=True)
+
+
+def stores(srv: MCPServer, address: str, radius_miles: int = 10) -> list[dict]:
+    res = srv.call(T_STORES, address=address, radius_miles=radius_miles)
+    return res.get("stores", []) if isinstance(res, dict) else []
+
+
+def session_status(srv: MCPServer) -> object:
+    return srv.call(T_SESSION_STATUS)
+
+
+def login(srv: MCPServer) -> dict:
+    """Open a visible browser so you can sign in to heb.com; returns the final status."""
+    return srv.call(T_SESSION_REFRESH, headless=False, login_timeout=300000)

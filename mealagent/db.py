@@ -7,7 +7,8 @@ import sqlite3
 from importlib import resources
 from pathlib import Path
 
-DEFAULT_PATH = Path(os.environ.get("MEALAGENT_DB", "data/mealagent.db"))
+# Default to a fixed per-user location so it doesn't depend on the folder you run from.
+DEFAULT_PATH = Path(os.environ.get("MEALAGENT_DB") or Path.home() / ".mealagent" / "mealagent.db")
 
 
 def connect(path: Path | str = DEFAULT_PATH) -> sqlite3.Connection:

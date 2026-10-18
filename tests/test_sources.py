@@ -1,0 +1,92 @@
+"""Adapters against the response shapes the two MCP servers actually return."""
+import pytest
+
+from mealagent.sources import heb, nyt
+from mealagent.sources.mcp_client import AuthRequired, check
+
+
+class FakeServer:
+    def __init__(self, responses):
+        self.responses = responses
+        self.calls = []
+
+    def call(self, tool, **args):
+        self.calls.append((tool, args))
+        res = self.responses[tool]
+        return check(tool, res(args) if callable(res) else res)
+
+
+# Shape of nyt-cooking-mcp's get_recipe (extract.recipe)
+NYT_RECIPE = {
+    "id": "1024503", "name": "Marry Me Chicken", "url": "https://cooking.nytimes.com/recipes/1024503",
+    "author": "Ali Slagle", "time": {"total": "1 hour 15 minutes", "prep": None, "cook": None},
+    "servings": "4 servings", "rating": {"average": 5, "count": 9000}, "description": "",
+    "ingredients": ["2 tablespoons olive oil", "1 ½ pounds chicken thighs"], "steps": ["Cook."],
+}
+
+
+def test_nyt_recipe_shape():
+    r = nyt.to_recipe(NYT_RECIPE)
+    assert r["id"] == "1024503" and r["title"] == "Marry Me Chicken"
+    assert r["total_minutes"] == 75 and r["servings"] == 4
+    assert r["ingredient_lines"] == NYT_RECIPE["ingredients"]
+
+
+def test_nyt_saved_stops_at_total():
+    box = {"results": [{"id": "1", "name": "A"}, {"id": "2", "name": "B"}], "count": 2, "total": 2}
+    s = FakeServer({nyt.T_SAVED: box})
+    assert [x["id"] for x in nyt.list_saved(s, pages=5)] == ["1", "2"]
+    assert len(s.calls) == 1
+
+
+def test_nyt_auth_error_is_raised_not_empty():
+    s = FakeServer({nyt.T_SAVED: {"error": "auth_required", "message": "No cookie."}})
+    with pytest.raises(AuthRequired):
+        nyt.list_saved(s)
+
+
+def test_heb_errors_are_raised():
+    with pytest.raises(RuntimeError, match="NO_STORE_SET"):
+        check("product_search", {"error": True, "code": "NO_STORE_SET", "message": "x"})
+    with pytest.raises(AuthRequired):
+        check("cart_get", {"auth_required": True, "message": "Login required"})
+
+
+def test_heb_cart_add_confirms():
+    s = FakeServer({heb.T_CART_ADD_MANY: {"success": True, "added": []}})
+    heb.cart_add_many(s, [{"product_id": "1", "sku_id": "2", "quantity": 1}])
+    assert s.calls[0][1]["confirm"] is True
+
+
+def test_heb_choose_product_reads_sku(monkeypatch):
+    # Shape of texas-grocery-mcp's product_search (models.Product)
+    products = {"products": [{"sku": "4100012345", "product_id": "325173", "name": "H-E-B Cilantro",
+                              "price": 0.58, "available": True, "size": "1 bunch"}]}
+    s = FakeServer({heb.T_SEARCH: products})
+
+    class Msg:
+        content = [type("T", (), {"text": '{"index": 0, "pkg_qty": 1, "pkg_unit": "bunch"}'})]
+
+    class Client:
+        messages = type("M", (), {"create": staticmethod(lambda **kw: Msg())})
+
+    import anthropic
+    monkeypatch.setattr(anthropic, "Anthropic", lambda: Client())
+    pick = heb.choose_product(s, "cilantro", "0.5 bunch")
+    assert pick["product_id"] == "325173" and pick["sku_id"] == "4100012345"
+    assert pick["price"] == 0.58 and s.calls[0][1]["fields"] == ["standard"]
+
+
+def test_mcp_client_round_trip():
+    """Opens a real stdio server, calls tools, and closes cleanly."""
+    import sys
+    from pathlib import Path
+
+    from mealagent.sources.mcp_client import MCPServer
+
+    script = Path(__file__).with_name("echo_server.py")
+    with MCPServer(f'"{sys.executable}" "{script}"') as s:
+        assert {"echo", "needs_login"} <= set(s.tools())
+        assert s.call("echo", text="hi") == {"text": "hi"}
+        with pytest.raises(AuthRequired):
+            s.call("needs_login")
