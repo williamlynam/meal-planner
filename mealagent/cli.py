@@ -239,12 +239,14 @@ def _load_plan(conn, plan_id: int):
 
 
 @app.command()
-def match(plan_id: int):
+def match(plan_id: int,
+          redo: bool = typer.Option(False, "--redo", help="re-pick products match chose before (keeps ones you confirmed)")):
     """Find HEB products for any ingredient in the plan without a saved product."""
     from .sources import heb
     conn = db.connect()
     p = _load_plan(conn, plan_id)
-    known = {r["item"] for r in conn.execute("SELECT item FROM sku_pref")}
+    keep = "WHERE confidence > 0.5" if redo else ""
+    known = {r["item"] for r in conn.execute(f"SELECT item FROM sku_pref {keep}")}
     missing = [l for l in p.lines if l.item not in known and l.packages]
     with heb.server() as s:
         for l in missing:
