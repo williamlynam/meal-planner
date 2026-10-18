@@ -23,7 +23,7 @@ ALIASES = {"tablespoons": "tbsp", "tbs": "tbsp", "t": "tbsp", "teaspoons": "tsp"
            "cloves": "clove", "bunches": "bunch", "bundle": "bunch", "bundles": "bunch", "cans": "can", "heads": "head",
            "sprigs": "sprig", "stalks": "stalk", "slices": "slice", "pieces": "piece",
            "large": "ea", "medium": "ea", "small": "ea", "whole": "ea", "": "ea",
-           None: "ea", "each": "ea", "fluid ounce": "fl oz", "fluid ounces": "fl oz"}
+           None: "ea", "each": "ea", "ct": "ea", "count": "ea", "fluid ounce": "fl oz", "fluid ounces": "fl oz"}
 
 
 def canon(unit: str | None) -> str:

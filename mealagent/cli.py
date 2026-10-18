@@ -27,7 +27,7 @@ from rich.table import Table
 load_dotenv()      # before our imports: db, llm and the sources read settings at import
 
 from . import catalog, db, learn, normalize, units  # noqa: E402
-from .optimizer import Weights, plan as run_plan  # noqa: E402
+from .optimizer import Weights, plan as run_plan, shopping_list  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
 login_app = typer.Typer(add_completion=False, help="Sign in to NYT Cooking or HEB.")
@@ -265,21 +265,35 @@ def _load_plan(conn, plan_id: int):
 
 
 @app.command()
-def match(plan_id: int):
+def match(plan_id: Optional[int] = typer.Argument(None),
+          all_recipes: bool = typer.Option(False, "--all", help="every ingredient in every recipe")):
     """Find HEB products for any ingredient in the plan without a saved product."""
     from .sources import heb
     conn = db.connect()
-    p = _load_plan(conn, plan_id)
+    if all_recipes:
+        # Size each product for one recipe's need, not all recipes' combined need,
+        # or the model would pick the biggest package.
+        packages, pantry, staples = (catalog.load_packages(conn), catalog.load_pantry(conn),
+                                     catalog.load_staples(conn))
+        lines = [l for r in catalog.load_recipes(conn)
+                 for l in shopping_list([r], packages, pantry, staples)]
+    elif plan_id is not None:
+        lines = _load_plan(conn, plan_id).lines
+    else:
+        raise typer.BadParameter("give a plan number, or --all")
     known = {r["item"] for r in conn.execute("SELECT item FROM sku_pref")}
     # One pick per item: "1 onion" and "1/2 cup onion" are two lines but one product.
     missing: dict = {}
-    for l in p.lines:
+    for l in lines:
         if l.item not in known and l.packages:
             missing.setdefault(l.item, l)
+    con.print(f"{len(missing)} ingredients to match")
+    lines_for = {r["item"]: r["raw"] for r in conn.execute(
+        "SELECT item, raw FROM recipe_ingredient WHERE optional = 0 ORDER BY recipe_id, line_no")}
     with heb.server() as s:
         for l in missing.values():
             try:
-                pick = heb.choose_product(s, l.item, f"{l.need:.0f} {l.base_unit}")
+                pick = heb.choose_product(s, l.item, f"{l.need:.0f} {l.base_unit}", lines_for.get(l.item, ""))
             except heb.AuthRequired as e:                # every other item would fail the same way
                 con.print(f"[red]{e}[/]")
                 raise typer.Exit(1)

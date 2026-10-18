@@ -185,3 +185,32 @@ def test_unmatched_ingredients_are_not_free():
     known = R("known", "Known", [I("cilantro", 1, "bunch"), I("lime", 1, "ea")])
     unknown = R("unknown", "Unknown", [I(f"thing{i}", 1, "ea") for i in range(4)])
     assert plan([known, unknown], 1, packages=pkgs).recipes[0].id == "known"
+
+
+def test_match_all_sizes_for_one_recipe(monkeypatch):
+    from typer.testing import CliRunner
+
+    from mealagent import cli
+    from mealagent.sources import heb
+
+    conn = db.connect(":memory:")
+    monkeypatch.setattr(db, "connect", lambda *a, **k: conn)
+    for rid in ("1", "2"):
+        db.upsert_recipe(conn, {"id": rid, "title": rid})
+        db.set_ingredients(conn, rid, [{"raw": "2 lb chicken thighs", "item": "chicken thigh",
+                                        "qty": 2, "unit": "lb"}])
+
+    class Srv:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    asked = []
+    monkeypatch.setattr(heb, "server", lambda: Srv())
+    monkeypatch.setattr(heb, "choose_product", lambda s, item, need, line="": asked.append((item, need)) or {
+        "product_id": "9", "sku_id": None, "name": "Thighs", "pkg_qty": 2, "pkg_unit": "lb",
+        "price": 7.0, "reason": ""})
+    assert CliRunner().invoke(cli.app, ["match", "--all"]).exit_code == 0
+    assert asked == [("chicken thigh", "907 g")]           # one recipe's 2 lb, asked once

@@ -66,14 +66,30 @@ def _browser(url: str, offscreen: bool):
         args[1:1] = ["--window-position=-32000,-32000", "--window-size=800,600"]
     PROFILE.mkdir(parents=True, exist_ok=True)
     proc = subprocess.Popen(args)
+    endpoint = f"http://127.0.0.1:{port}"
     try:
-        yield f"http://127.0.0.1:{port}"
+        yield endpoint
     finally:
+        # Edge's launcher hands the window to another process, so ending `proc`
+        # alone leaves a hidden browser running; that one then answers every later
+        # launch on this profile with its old bot token. Ask the browser to quit.
+        _quit(endpoint)
         try:
             proc.terminate()
             proc.wait(timeout=10)
         except Exception:
             proc.kill()
+
+
+def _quit(endpoint: str) -> None:
+    from playwright.sync_api import sync_playwright
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.connect_over_cdp(endpoint, timeout=5000)
+            browser.new_browser_cdp_session().send("Browser.close")
+    except Exception:
+        pass                                             # already gone
 
 
 def _grab(endpoint: str, wait_for_token_s: float = 0) -> dict:
@@ -97,16 +113,19 @@ def _grab(endpoint: str, wait_for_token_s: float = 0) -> dict:
             time.sleep(1)
         else:
             raise RuntimeError("No H-E-B tab is open in that browser window.")
+        # The profile still holds the token from its last visit, so wait for HEB's
+        # page to replace it with one that hasn't expired, not just for any token.
         deadline = time.time() + wait_for_token_s
         while True:
             store = page.evaluate("Object.entries(window.localStorage)")
-            if any(k == "reese84" for k, _ in store) or time.time() >= deadline:
+            ls = [{"name": k, "value": v} for k, v in store]
+            if _reese84_ok({"origins": [{"localStorage": ls}]}) or time.time() >= deadline:
                 break
             time.sleep(1)
         state = {"cookies": [c for c in ctx.cookies() if DOMAIN in c.get("domain", "")],
                  "origins": [{"origin": HOME,
                               "localStorage": [{"name": k, "value": v} for k, v in store]}]}
-        browser.close()                                  # detaches; the process is ended by _browser
+        browser.close()                                  # detaches; _browser quits the browser
     return state
 
 

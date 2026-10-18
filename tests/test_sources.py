@@ -216,3 +216,42 @@ def test_heb_keeps_model_count_for_produce_sold_each(monkeypatch):
     monkeypatch.setattr(llm, "complete", lambda *a, **kw: '{"index": 0, "pkg_qty": 1, "pkg_unit": "ea"}')
     pick = heb.choose_product(s, "onion", "1 ea")
     assert (pick["pkg_qty"], pick["pkg_unit"]) == (1, "ea")
+
+
+@pytest.mark.parametrize("reply,name,want", [
+    ('{"index": 0, "pkg_qty": 1, "pkg_unit": "ct"}', "H-E-B Large Brown Eggs, 12 ct", (12.0, "ea")),
+    ('{"index": 0, "pkg_qty": 1, "pkg_unit": "32 oz"}', "H-E-B Greek Yogurt - Plain, 32 oz", (32.0, "oz")),
+    ('{"index": 0, "pkg_qty": 1, "pkg_unit": "tub"}', "Fresh Thing", (1.0, "ea")),
+])
+def test_heb_odd_model_units(monkeypatch, reply, name, want):
+    s = FakeServer({heb.T_SEARCH: {"products": [{"sku": "1", "product_id": "10", "name": name}]}})
+    from mealagent import llm
+    monkeypatch.setattr(llm, "complete", lambda *a, **kw: reply)
+    pick = heb.choose_product(s, "x", "1 ea")
+    assert (pick["pkg_qty"], pick["pkg_unit"]) == want
+
+
+def test_heb_size_fractions_and_gallons():
+    assert heb._size_from({"name": "H-E-B Reduced Fat 2% Milk, 1/2 gal"}) == (0.5, "gallon")
+
+
+def test_heb_one_can_is_one_can(monkeypatch):
+    s = FakeServer({heb.T_SEARCH: {"products": [
+        {"sku": "1", "product_id": "10", "name": "H-E-B Garbanzo Beans, 15 oz", "price": 0.92}]}})
+    from mealagent import llm
+    monkeypatch.setattr(llm, "complete", lambda *a, **kw: '{"index": 0, "pkg_qty": 3, "pkg_unit": "can"}')
+    pick = heb.choose_product(s, "chickpeas", "3 can")
+    assert (pick["pkg_qty"], pick["pkg_unit"]) == (1.0, "can")
+
+
+def test_heb_sold_by_the_pound():
+    assert heb._size_from({"name": "H-E-B Fresh Atlantic Salmon Fillet, lb"}) == (1.0, "lb")
+
+
+def test_heb_server_ignores_imperva_script_on_real_pages():
+    pytest.importorskip("texas_grocery_mcp")
+    from mealagent.sources import heb_server
+    page = '<script src="/_Incapsula_Resource?x=1"></script><script id="__NEXT_DATA__">{}</script>'
+    block = '<html><script src="/_Incapsula_Resource?x=1"></script>Please verify you are a human</html>'
+    assert not heb_server._detect_real_block(None, page)
+    assert heb_server._detect_real_block(None, block)
