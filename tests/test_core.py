@@ -82,3 +82,15 @@ def test_parse_cache():
     out = normalize.parse_lines(conn, ["2 limes", "2 limes"], use_llm=False)
     assert out[0]["item"] == "lime" and len(out) == 2
     assert conn.execute("SELECT COUNT(*) FROM parse_cache").fetchone()[0] == 1
+
+
+def test_failed_model_parse_is_not_cached(monkeypatch):
+    conn = db.connect(":memory:")
+
+    def boom(lines):
+        raise ConnectionError("ollama not running")
+
+    monkeypatch.setattr(normalize, "_parse_with_llm", boom)
+    out = normalize.parse_lines(conn, ["2 limes"])
+    assert out[0]["item"] == "lime"
+    assert conn.execute("SELECT COUNT(*) FROM parse_cache").fetchone()[0] == 0

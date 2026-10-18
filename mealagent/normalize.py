@@ -85,13 +85,17 @@ def parse_lines(conn, lines: list[str], use_llm: bool = True, batch: int = llm.P
     todo = [l for l in dict.fromkeys(lines) if l not in cached]
     for i in range(0, len(todo), batch):
         chunk = todo[i:i + batch]
+        keep = True
         try:
             parsed = _parse_with_llm(chunk) if use_llm else [parse_line_fallback(l) for l in chunk]
         except Exception:
-            parsed = [parse_line_fallback(l) for l in chunk]
+            # Model unavailable or gave bad output: use the rough parser for now, but
+            # don't cache it, so the next sync retries these lines with the model.
+            parsed, keep = [parse_line_fallback(l) for l in chunk], False
         for p in parsed:
             cached[p["raw"]] = p
-            conn.execute("INSERT OR REPLACE INTO parse_cache (raw, json) VALUES (?,?)",
-                         (p["raw"], json.dumps(p)))
+            if keep:
+                conn.execute("INSERT OR REPLACE INTO parse_cache (raw, json) VALUES (?,?)",
+                             (p["raw"], json.dumps(p)))
     conn.commit()
     return [cached[l] for l in lines]
