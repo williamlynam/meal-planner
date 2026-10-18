@@ -1,6 +1,9 @@
 """Command line: sync -> plan -> match -> cart -> review -> log.
 
   mealagent demo                 try the planner on sample data, no accounts needed
+  mealagent doctor               check your setup: keys, servers, tool names, logins
+  mealagent stores ZIP           find your HEB store id
+  mealagent login nyt|heb        sign in once (NYT cookie, or a browser window for HEB)
   mealagent tools                list the tools both MCP servers expose (verify names)
   mealagent sync                 pull your NYT saved recipes, parse ingredients
   mealagent plan -k 4            pick recipes, print shopping list, save as proposed
@@ -26,6 +29,8 @@ from .optimizer import Weights, plan as run_plan
 
 load_dotenv()
 app = typer.Typer(add_completion=False, help=__doc__)
+login_app = typer.Typer(add_completion=False, help="Sign in to NYT Cooking or HEB.")
+app.add_typer(login_app, name="login")
 con = Console()
 
 
@@ -74,6 +79,100 @@ def tools():
                 con.print(f"[bold]{name}[/]: {', '.join(s.tools())}")
         except Exception as e:
             con.print(f"[red]{name}: {e}[/]")
+
+
+@app.command()
+def doctor():
+    """Check that keys, MCP servers, tool names and logins are all in place."""
+    import os
+    import shutil
+
+    from .sources import heb, nyt
+    ok = True
+
+    def row(good: bool, what: str, fix: str = "") -> None:
+        nonlocal ok
+        ok &= good
+        con.print(f"  {'[green]ok[/]  ' if good else '[red]fix[/] '} {what}"
+                  + (f"  [dim]{fix}[/]" if fix and not good else ""))
+
+    con.print(f"[bold]Database[/] {db.DEFAULT_PATH.resolve()}")
+    row(bool(os.environ.get("ANTHROPIC_API_KEY")), "ANTHROPIC_API_KEY is set",
+        "add it to .env (console.anthropic.com)")
+    row(bool(heb.STORE_ID), "HEB_STORE_ID is set", "run `mealagent stores <zip>`")
+    for name, mod, expected, check_auth in (
+            ("NYT", nyt, [nyt.T_SEARCH, nyt.T_GET, nyt.T_SAVED], nyt.auth_status),
+            ("HEB", heb, [heb.T_SEARCH, heb.T_CART_GET, heb.T_CART_ADD_MANY], heb.session_status)):
+        exe = mod.CMD.split()[0].strip('"')
+        if not shutil.which(exe):
+            row(False, f"{name} server `{exe}` found", "run setup.ps1, or pip install -e .\\[live]")
+            continue
+        try:
+            with mod.server() as s:
+                have = set(s.tools())
+                missing = [t for t in expected if t not in have]
+                row(not missing, f"{name} server tools present",
+                    f"missing {missing}; run `mealagent tools` and update .env")
+                status = check_auth(s)
+                authed = isinstance(status, dict) and bool(
+                    status.get("authenticated")                        # HEB
+                    or (status.get("cookie_configured") and status.get("user_id_configured")))
+                row(authed, f"{name} login", f"run `mealagent login {name.lower()}`")
+        except Exception as e:
+            row(False, f"{name} server starts", str(e)[:200])
+    con.print("[green]All set.[/]" if ok else "[yellow]Fix the items above, then re-run.[/]")
+
+
+@app.command()
+def stores(address: str = typer.Argument(..., help="zip code or address"),
+           radius: int = 10):
+    """List nearby HEB stores so you can set HEB_STORE_ID in .env."""
+    from .sources import heb
+    with heb.server() as s:
+        found = heb.stores(s, address, radius)
+    t = Table(show_edge=False)
+    for c in ("store id", "name", "address", "miles"):
+        t.add_column(c)
+    for st in found:
+        t.add_row(str(st.get("store_id") or st.get("id")), st.get("name", ""),
+                  str(st.get("address", "")), str(st.get("distance_miles") or st.get("distance") or ""))
+    con.print(t)
+    con.print("Put your store's id in .env as [bold]HEB_STORE_ID[/].")
+
+
+@login_app.command("nyt")
+def login_nyt(cookie: str = typer.Option(..., prompt="NYT-S cookie value", hide_input=True),
+              user_id: str = typer.Option(..., prompt="regi_id (from regi_cookie)")):
+    """Store your NYT Cooking session so `sync` can read your saved recipe box.
+
+    In your browser, open cooking.nytimes.com while logged in, then DevTools (F12)
+    > Application > Cookies > https://cooking.nytimes.com. Copy the NYT-S value,
+    and the regi_id number from inside regi_cookie.
+    """
+    from .sources import nyt
+    with nyt.server() as s:
+        res = nyt.login(s, cookie.strip(), user_id.strip())
+    con.print(f"[green]NYT login saved.[/] {res.get('message', '') if isinstance(res, dict) else ''}")
+
+
+@login_app.command("heb")
+def login_heb():
+    """Open a browser window to sign in to heb.com; the session is saved for cart access."""
+    from .sources import heb
+    con.print("A browser window will open. Sign in to heb.com there (you have 5 minutes).")
+    with heb.server() as s:
+        for _ in range(5):
+            res = heb.login(s)
+            status = res.get("status") if isinstance(res, dict) else None
+            if status == "success":
+                con.print("[green]HEB login saved.[/]")
+                return
+            if status != "human_action_required":
+                raise typer.Exit(con.print(f"[red]HEB login failed:[/] {res}") or 1)
+            typer.prompt(f"Finish the {res.get('action', 'login')} step in the browser, "
+                         "then press Enter", default="", show_default=False)
+    con.print("[red]HEB login didn't finish. Run `mealagent login heb` again.[/]")
+    raise typer.Exit(1)
 
 
 @app.command()

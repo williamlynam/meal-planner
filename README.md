@@ -19,25 +19,31 @@ Both integrations are community MCP servers that use **unofficial** access:
 your own subscription, keep volume personal-scale, and expect breakage when
 either site changes.
 
-## Try it now (no accounts)
+## Setup on Windows
 
-```bash
-pip install -e '.[dev]'
-mealagent demo -k 3
-pytest
+You need [Python 3.11+](https://www.python.org/downloads/windows/) (tick "Add
+python.exe to PATH") and [Git](https://git-scm.com/download/win). Then, in
+PowerShell from this folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\setup.ps1   # venv, both servers, HEB's browser, .env
+.\.venv\Scripts\Activate.ps1                          # each new terminal
+mealagent demo -k 3                                    # works with no accounts
 ```
 
-## Setup
+Then connect your accounts, once:
 
-1. `cp .env.example .env` and fill in `ANTHROPIC_API_KEY`.
-2. Install the NYT Cooking MCP server per its README; set `NYT_MCP_COMMAND`
-   and `NYT_COOKIE`.
-3. `pip install "texas-grocery-mcp[browser]" && playwright install chromium`,
-   set `HEB_STORE_ID`, and log in to HEB once through it.
-4. `mealagent tools` lists both servers' tool names. If they differ from the
-   defaults in `.env`, update the `*_TOOL_*` variables. Argument names are set
-   in `sources/nyt.py` and `sources/heb.py`; check those against the
-   server's schemas too.
+1. Open `.env` and paste your `ANTHROPIC_API_KEY`.
+2. `mealagent stores <your zip>` and put your store's id in `.env` as `HEB_STORE_ID`.
+3. `mealagent login nyt` asks for two values from your browser. On
+   cooking.nytimes.com while logged in, press F12, then Application > Cookies >
+   https://cooking.nytimes.com. Copy the `NYT-S` value, and the `regi_id`
+   number inside `regi_cookie`.
+4. `mealagent login heb` opens a browser window; sign in to heb.com there.
+5. `mealagent doctor` checks all of the above and says what to fix.
+
+On macOS or Linux the same works with `python3 -m venv .venv`,
+`pip install -e '.[live,dev]'` and `playwright install chromium`.
 
 ## Weekly loop
 
@@ -98,7 +104,8 @@ Tune the weights with `--waste-weight` and `--cost-weight`. Preference comes fro
 
 ## Next steps
 
-- Web UI at `meals.wlynam.com` (FastAPI) for approving plans and cart diffs from
-  your phone, plus a weekly scheduled `plan`.
+- Recipes from any site: paste a link and save it like an NYT recipe.
+- Desktop UI (local, in your browser) for the library, plans, cart approval and ratings,
+  plus a weekly scheduled `plan`.
 - Swap detection in `review`: match new cart items to ingredients automatically.
 - Servings scaling (recipes store `servings`; the optimizer doesn't scale yet).

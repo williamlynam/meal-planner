@@ -1,7 +1,9 @@
-"""NYT Cooking via the community nyt-cooking-mcp server.
+"""NYT Cooking via the community nyt-cooking-mcp server
+(github.com/bramboe/nyt-cooking-mcp).
 
-Uses your own NYT Cooking subscription's session cookie for the saved recipe box.
-Keep request volume personal-scale.
+Search and full recipes need no login. Your saved recipe box needs your NYT-S
+cookie and regi_id, stored once with `mealagent login nyt` (or set
+NYT_S_COOKIE / NYT_USER_ID). Keep request volume personal-scale.
 """
 from __future__ import annotations
 
@@ -14,6 +16,8 @@ CMD = os.environ.get("NYT_MCP_COMMAND", "nyt-cooking-mcp")
 T_SEARCH = os.environ.get("NYT_TOOL_SEARCH", "search_recipes")
 T_GET = os.environ.get("NYT_TOOL_GET", "get_recipe")
 T_SAVED = os.environ.get("NYT_TOOL_SAVED", "list_saved_recipes")
+T_LOGIN = os.environ.get("NYT_TOOL_LOGIN", "login")
+T_AUTH = os.environ.get("NYT_TOOL_AUTH", "auth_status")
 
 
 def server() -> MCPServer:
@@ -29,6 +33,8 @@ def _first(d: dict, *keys, default=None):
 
 
 def _minutes(v) -> int | None:
+    if isinstance(v, dict):                                  # {"total": "1 hour", "prep": ...}
+        v = v.get("total") or v.get("cook")
     if isinstance(v, (int, float)):
         return int(v)
     if isinstance(v, str):                                   # "1 hour 15 minutes" / "PT1H15M"
@@ -89,11 +95,22 @@ def _items(res) -> list[dict]:
 def list_saved(srv: MCPServer, pages: int = 5) -> list[dict]:
     out = []
     for page in range(1, pages + 1):
-        batch = _items(srv.call(T_SAVED, page=page))
+        res = srv.call(T_SAVED, page=page)
+        batch = _items(res)
         if not batch:
             break
         out += batch
+        if isinstance(res, dict) and res.get("total") and len(out) >= res["total"]:
+            break
     return out
+
+
+def login(srv: MCPServer, nyt_s_cookie: str, user_id: str) -> object:
+    return srv.call(T_LOGIN, nyt_s_cookie=nyt_s_cookie, user_id=user_id)
+
+
+def auth_status(srv: MCPServer) -> object:
+    return srv.call(T_AUTH)
 
 
 def search(srv: MCPServer, query: str) -> list[dict]:
