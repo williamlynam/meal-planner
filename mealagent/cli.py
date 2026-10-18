@@ -143,17 +143,26 @@ def stores(address: str = typer.Argument(..., help="zip code or address"),
 
 @login_app.command("nyt")
 def login_nyt(cookie: str = typer.Option(..., prompt="NYT-S cookie value", hide_input=True),
-              user_id: str = typer.Option(..., prompt="regi_id (from regi_cookie)")):
+              user_id: str = typer.Option(
+                  "", prompt="Your NYT user number (Enter to skip)", show_default=False)):
     """Store your NYT Cooking session so `sync` can read your saved recipe box.
 
     In your browser, open cooking.nytimes.com while logged in, then DevTools (F12)
-    > Application > Cookies > https://cooking.nytimes.com. Copy the NYT-S value,
-    and the regi_id number from inside regi_cookie.
+    > Application > Cookies > https://cooking.nytimes.com. Copy the NYT-S value.
+    Your user number is the uid= in the nyt-jkidd cookie (or regi_id= in
+    regi_cookie). It's only needed to sync your saved recipe box.
     """
     from .sources import nyt
     with nyt.server() as s:
         res = nyt.login(s, cookie.strip(), user_id.strip())
-    con.print(f"[green]NYT login saved.[/] {res.get('message', '') if isinstance(res, dict) else ''}")
+    res = res if isinstance(res, dict) else {}
+    if res.get("verified") is False:
+        con.print(f"[yellow]Saved, but NYT didn't accept it:[/] {res.get('detail', '')}")
+    else:
+        con.print("[green]NYT login saved.[/]")
+    if not user_id.strip():
+        con.print("[dim]No user number yet, so `sync` can't read your recipe box. "
+                  "Run `mealagent login nyt` again once you have it.[/]")
 
 
 @login_app.command("heb")
