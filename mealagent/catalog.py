@@ -39,8 +39,8 @@ def load_pantry(conn) -> dict[str, tuple[float, str]]:
 
 
 def load_staples(conn) -> set[str]:
-    stocked = set(load_pantry(conn))
+    """Staples to leave off the list: all of them except any the pantry says you're out of."""
     staples = {r["item"] for r in conn.execute("SELECT item FROM ingredient WHERE staple=1")}
     out_of = {r["item"] for r in conn.execute(
-        "SELECT item FROM pantry WHERE qty <= 0")}             # qty 0 = "I'm out, buy it"
-    return (staples - out_of) | (stocked & staples)
+        "SELECT item FROM pantry WHERE qty IS NOT NULL AND qty <= 0")}   # qty 0 = "I'm out, buy it"
+    return staples - out_of

@@ -109,9 +109,12 @@ def shopping_list(recipes, packages: dict[str, Package], pantry: dict[str, tuple
     for (item, base), (amt, used_by) in sorted(requirements(recipes, staples).items()):
         have = 0.0
         if item in pantry:
-            p_amt, p_base = units.to_base(*pantry[item])
-            if p_base == base:
-                have = p_amt
+            if pantry[item][0] is None:                  # "I have enough" (no amount given)
+                have = amt
+            else:
+                p_amt, p_base = units.to_base(*pantry[item])
+                if p_base == base:
+                    have = p_amt
         short = max(0.0, amt - have)
         pkg = packages.get(item)
         if short == 0:

@@ -94,18 +94,27 @@ class MCPServer:
         return [t.name for t in res.tools]
 
     def call(self, tool: str, **args):
-        """Call a tool and return its result as parsed JSON when possible, else text."""
+        """Call a tool and return its result as parsed JSON when possible, else text.
+        A failure the server reports in its result raises (see check)."""
+        return check(tool, self.call_raw(tool, **args))
+
+    def call_raw(self, tool: str, **args):
+        """call() without check(), for results that mix successes and failures."""
         res = self._sync(self.session.call_tool(tool, args))
         text = "".join(getattr(c, "text", "") for c in res.content)
         if res.isError:
-            raise RuntimeError(f"{tool} failed: {text[:500]}")
+            raise ToolError(f"{tool} failed: {text[:500]}")
         out = res.structuredContent if getattr(res, "structuredContent", None) else None
         if out is None:
             try:
                 out = json.loads(text)
             except json.JSONDecodeError:
                 return text
-        return check(tool, out)
+        return out
+
+
+class ToolError(RuntimeError):
+    """The server ran the tool and reported a failure (a site change, a bad request)."""
 
 
 class AuthRequired(RuntimeError):
@@ -123,5 +132,5 @@ def check(tool: str, out):
             err = out["error"]
             msg = out.get("message") or (err if isinstance(err, str) else "unknown error")
             code = out.get("code") or (err if isinstance(err, str) and err != msg else None)
-            raise RuntimeError(f"{tool} failed{f' ({code})' if code else ''}: {msg}")
+            raise ToolError(f"{tool} failed{f' ({code})' if code else ''}: {msg}")
     return out

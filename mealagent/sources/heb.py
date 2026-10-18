@@ -18,7 +18,7 @@ from fractions import Fraction
 
 from .. import llm, units
 from ..optimizer import Package
-from .mcp_client import AuthRequired, MCPServer
+from .mcp_client import AuthRequired, MCPServer, ToolError, check
 
 # texas-grocery-mcp, started through heb_server.py for its bot-check fix.
 CMD = os.environ.get("HEB_MCP_COMMAND") or f'"{sys.executable}" -m mealagent.sources.heb_server'
@@ -199,13 +199,22 @@ def cart_contents(srv: MCPServer) -> list[dict]:
     return _products(srv.call(T_CART_GET))
 
 
-def cart_add_many(srv: MCPServer, items: list[dict]) -> object:
+def cart_add_many(srv: MCPServer, items: list[dict]) -> dict:
     """items: [{"product_id", "sku_id", "quantity"}]. Requires an authenticated session.
+    Returns {"added": [product ids], "failed": [{"product_id", "error"}, ...]}: the
+    server adds item by item, so some can fail while others are already in the cart.
 
     The server previews unless confirm=True. Only call this after the user has
     approved the list (the `cart` command asks first)."""
     _renew()
-    return srv.call(T_CART_ADD_MANY, items=items, confirm=True)
+    res = srv.call_raw(T_CART_ADD_MANY, items=items, confirm=True)
+    if isinstance(res, dict) and res.get("code") == "PARTIAL_FAILURE":
+        return {"added": [str(i["product_id"]) for i in res.get("added", [])],
+                "failed": [{"product_id": str(f["product_id"]), "error": f.get("error", "")}
+                           for f in res.get("failed", [])]}
+    check(T_CART_ADD_MANY, res)
+    done = res.get("added") if isinstance(res, dict) and res.get("added") is not None else items
+    return {"added": [str(i["product_id"]) for i in done], "failed": []}
 
 
 def stores(srv: MCPServer, address: str, radius_miles: int = 10) -> list[dict]:

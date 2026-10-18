@@ -303,9 +303,16 @@ def cart(plan_id: int, yes: bool = typer.Option(False, "--yes", help="skip the p
         return
     if not yes and not typer.confirm(f"Add {len(adds)} items to your HEB cart?"):
         raise typer.Abort()
-    service.add_to_cart(conn, plan_id, p)
-    con.print("[green]Added. Review it on heb.com, then run `mealagent review "
-              f"{plan_id}` so it learns from your edits.[/]")
+    from .sources import heb
+    try:
+        res = service.add_to_cart(conn, plan_id, p)
+    except heb.ToolError as e:
+        con.print(f"[red]Nothing was added: {e}[/]")
+        raise typer.Exit(1)
+    for f in res["failed"]:
+        con.print(f"  [yellow]not added: {f['item']} ({f['error']})[/]")
+    con.print(f"[green]Added {len(res['added'])} items. Review it on heb.com, then run "
+              f"`mealagent review {plan_id}` so it learns from your edits.[/]")
 
 
 @app.command()
@@ -360,7 +367,8 @@ def pantry(item: Optional[str] = typer.Argument(None), qty: Optional[float] = No
     conn = db.connect()
     if item is None:
         for r in conn.execute("SELECT * FROM pantry ORDER BY item"):
-            con.print(f"  {r['item']}: {r['qty']:g} {r['unit']}  [dim]{r['expires_on'] or ''}[/]")
+            amt = "enough" if r["qty"] is None else service.amount(r["qty"], r["unit"])
+            con.print(f"  {r['item']}: {amt}  [dim]{r['expires_on'] or ''}[/]")
         return
     conn.execute("INSERT OR IGNORE INTO ingredient (item) VALUES (?)", (item,))
     if staple is not None:

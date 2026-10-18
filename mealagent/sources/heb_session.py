@@ -195,6 +195,77 @@ def login(wait_for_user) -> dict:
         return _save(_grab(endpoint, wait_for_token_s=10))
 
 
+QUERIES_PATH = Path(os.environ.get("HEB_QUERIES_PATH") or Path.home() / ".mealagent" / "heb-queries.json")
+
+
+def saved_queries() -> dict[str, str]:
+    """HEB query ids recorded from heb.com's own pages: {operation name: sha256}.
+    heb_server.py gives these to the HEB server in place of its built-in ones."""
+    try:
+        return json.loads(QUERIES_PATH.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def remember_queries(found: dict[str, str]) -> None:
+    if found:
+        QUERIES_PATH.parent.mkdir(parents=True, exist_ok=True)
+        QUERIES_PATH.write_text(json.dumps({**saved_queries(), **found}, indent=1, sort_keys=True))
+
+
+def _query_ids(post_data: str | None, url: str) -> dict[str, str]:
+    """{operation: id} from one GraphQL request, sent as JSON (one or a batch) or in the URL."""
+    from urllib.parse import parse_qs, urlparse
+
+    try:
+        body = json.loads(post_data or "null")
+    except json.JSONDecodeError:
+        body = None
+    if body is None:
+        q = parse_qs(urlparse(url).query)
+        body = {"operationName": (q.get("operationName") or [None])[0],
+                "extensions": json.loads((q.get("extensions") or ["{}"])[0])}
+    out = {}
+    for op in body if isinstance(body, list) else [body]:
+        if not isinstance(op, dict):
+            continue
+        sha = ((op.get("extensions") or {}).get("persistedQuery") or {}).get("sha256Hash")
+        if op.get("operationName") and sha:
+            out[op["operationName"]] = sha
+    return out
+
+
+def capture_queries(url: str, answer, timeout_s: float = 900) -> dict[str, str]:
+    """Open the HEB window on `url` and record the query ids heb.com's own page
+    sends while you use it. HEB rotates these ids when it updates its site, and
+    the HEB server's built-in ones then stop working. `answer()` returns None to
+    keep waiting, True to save what was seen, False to close without saving."""
+    from playwright.sync_api import sync_playwright
+
+    found: dict[str, str] = {}
+    with _browser(url, offscreen=False) as endpoint, sync_playwright() as p:
+        for _ in range(30):                              # browser may still be starting
+            try:
+                browser = p.chromium.connect_over_cdp(endpoint)
+                break
+            except Exception:
+                time.sleep(1)
+        else:
+            raise RuntimeError("Couldn't connect to the browser window.")
+        ctx = browser.contexts[0]
+        ctx.on("request", lambda req: found.update(_query_ids(req.post_data, req.url))
+               if "graphql" in req.url else None)
+        deadline, done = time.time() + timeout_s, None
+        while done is None and time.time() < deadline:
+            ctx.pages[0].wait_for_timeout(500)           # lets Playwright deliver request events
+            done = answer()
+        browser.close()
+    if done:
+        remember_queries(found)
+        return found
+    return {}
+
+
 def status() -> dict:
     """{"signed_in": ...} for the UI: whether HEB's session cookie is saved and unexpired."""
     return {"signed_in": signed_in(load())}

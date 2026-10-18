@@ -35,6 +35,8 @@
   .wrap { max-width: 1080px; margin: 0 auto; padding: 0 16px 64px; }
 
   header .spacer { flex: 1; }
+  .linkish { background: none; border: 0; padding: 0; color: var(--muted); text-decoration: underline; cursor: pointer; font-size: inherit; }
+  .linkish:hover { color: var(--text); }
   .ok-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--good); margin-right: 6px; }
   header { display: flex; align-items: center; gap: 24px; padding: 18px 0 14px; flex-wrap: wrap; }
   header h1 { font-size: 19px; margin: 0; letter-spacing: -.01em; }
@@ -113,6 +115,15 @@
            transition: opacity .2s; pointer-events: none; max-width: calc(100vw - 32px); }
   .toast.show { opacity: 1; }
   [hidden] { display: none !important; }
+  input[type="number"], input[type="date"] { background: var(--surface); border: 1px solid var(--line);
+         border-radius: 8px; padding: 7px 10px; min-height: 36px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; background: var(--surface); border: 1px solid var(--line);
+          border-radius: 99px; padding: 3px 4px 3px 12px; font-size: 14px; }
+  .chip button { background: none; border: 0; cursor: pointer; color: var(--muted); font-size: 16px; line-height: 1;
+                 padding: 2px 6px; border-radius: 99px; }
+  .chip button:hover { background: var(--surface-2); color: var(--text); }
+  .expired { color: var(--warn); }
 
   @media (max-width: 640px) {
     .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -128,6 +139,7 @@
     <nav role="tablist">
       <button role="tab" aria-selected="true" data-tab="week">This week</button>
       <button role="tab" aria-selected="false" data-tab="recipes">Recipes</button>
+      <button role="tab" aria-selected="false" data-tab="pantry">Pantry</button>
     </nav>
     <span class="spacer"></span>
     <span id="heb-status" class="meta"></span>
@@ -162,7 +174,7 @@
       <h2>Shopping list</h2>
       <div class="panel">
         <table>
-          <thead><tr><th>Item</th><th class="hide-sm">Need</th><th class="num">Buy</th><th>HEB product</th><th class="num">$</th></tr></thead>
+          <thead><tr><th>Item</th><th class="hide-sm">Need</th><th class="num">Buy</th><th>HEB product</th><th class="num">$</th><th></th></tr></thead>
           <tbody id="lines"></tbody>
         </table>
       </div>
@@ -201,6 +213,47 @@
         <tbody id="recipe-rows"></tbody>
       </table>
     </div>
+  </section>
+
+  <!-- Pantry -->
+  <section id="tab-pantry" hidden>
+    <form id="pantry-form" class="toolbar">
+      <label class="field" style="flex: 2; min-width: 160px">Ingredient
+        <input type="search" id="p-item" list="known-items" placeholder="e.g. parmesan" required>
+      </label>
+      <label class="field" style="width: 90px">Amount
+        <input type="number" id="p-qty" min="0" step="any" placeholder="enough">
+      </label>
+      <label class="field">Unit
+        <select id="p-unit">
+          <option>ea</option><option>oz</option><option>lb</option><option>g</option><option>cup</option>
+          <option>tbsp</option><option>tsp</option><option>ml</option><option>can</option><option>bunch</option>
+          <option>clove</option><option>package</option>
+        </select>
+      </label>
+      <label class="field">Use by
+        <input type="date" id="p-expires">
+      </label>
+      <button class="btn primary" type="submit" id="p-save">Add</button>
+    </form>
+    <datalist id="known-items"></datalist>
+    <p class="meta" style="margin-top:-6px">Leave the amount blank if you have plenty. Amounts come off your shopping list; 0 means you're out.</p>
+
+    <h2>On hand</h2>
+    <div class="panel" style="margin-bottom: 26px">
+      <table>
+        <thead><tr><th>Ingredient</th><th>Amount</th><th class="hide-sm">Use by</th><th></th></tr></thead>
+        <tbody id="pantry-rows"></tbody>
+      </table>
+    </div>
+
+    <h2>Always have</h2>
+    <p class="meta" style="margin-top:-4px">Staples never go on the list unless the pantry says you're out.</p>
+    <div id="staples" class="chips"></div>
+    <form id="staple-form" class="toolbar" style="margin-top: 10px">
+      <input type="search" id="s-item" list="known-items" placeholder="Add a staple, e.g. garlic" style="min-width: 220px">
+      <button class="btn" type="submit">Add staple</button>
+    </form>
   </section>
 </div>
 
@@ -244,6 +297,41 @@
   </div>
 </dialog>
 
+<dialog id="change-dialog">
+  <div class="body">
+    <h3 id="change-title">Change product</h3>
+    <p class="meta" id="change-current"></p>
+    <form id="change-search" class="toolbar" style="margin: 8px 0 10px">
+      <input type="search" id="change-q" style="flex:1; min-width: 0" aria-label="Search HEB">
+      <button class="btn" type="submit">Search HEB</button>
+    </form>
+    <div id="change-results" class="panel" hidden><table><tbody id="change-rows"></tbody></table></div>
+    <p class="meta" id="change-status"></p>
+  </div>
+  <div class="foot">
+    <button class="btn" id="change-have">I already have this</button>
+    <span class="spacer"></span>
+    <button class="btn" data-close>Close</button>
+  </div>
+</dialog>
+
+<dialog id="repair-dialog">
+  <div class="body">
+    <h3>Fix the HEB connection</h3>
+    <p>HEB changed its website. A window opened on H‑E‑B <span id="repair-item"></span>. In that window:</p>
+    <ol>
+      <li>Press <b>Add to cart</b> on the item.</li>
+      <li>Then remove it again with the <b>−</b> button, so it isn't in your cart twice later.</li>
+    </ol>
+    <p>Then come back and press <b>Done</b>. The planner records how HEB's page adds to the cart and uses that from now on.</p>
+    <p class="missing" id="repair-error"></p>
+  </div>
+  <div class="foot">
+    <button class="btn" id="repair-cancel">Cancel</button>
+    <button class="btn primary" id="repair-done">Done</button>
+  </div>
+</dialog>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -259,7 +347,10 @@ async function api(path, body) {
   const opts = body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)};
   const res = await fetch(path, opts);
   const data = await res.json().catch(() => null);
-  if (!res.ok) { const e = new Error((data && data.error) || res.statusText); e.status = res.status; throw e; }
+  if (!res.ok) {
+    const e = new Error((data && data.error) || res.statusText);
+    e.status = res.status; e.repair = !!(data && data.repair); throw e;
+  }
   return data;
 }
 
@@ -280,11 +371,15 @@ const signInButton = `<button class="btn small primary" data-sign-in>Sign in to 
 async function refreshHeb() {
   try {
     const h = await api("/api/heb");
-    $("#heb-status").innerHTML = h.signed_in ? `<span class="ok-dot"></span>Signed in to HEB` : signInButton;
+    $("#heb-status").innerHTML = h.signed_in
+      ? `<span class="ok-dot"></span>Signed in to HEB · <button class="linkish" data-repair>Fix HEB connection</button>`
+      : signInButton;
   } catch (e) { $("#heb-status").textContent = ""; }
 }
-function failure(e) {                       // an error message, with a sign-in button when HEB wants one
-  return esc(e.message) + (e.status === 401 || e.signIn ? " " + signInButton : "");
+const repairButton = `<button class="btn small primary" data-repair>Fix HEB connection</button>`;
+function failure(e) {                       // an error message, with the button that fixes it
+  return esc(e.message) + (e.status === 401 || e.signIn ? " " + signInButton : "")
+    + (e.repair ? " " + repairButton : "");
 }
 async function startSignIn() {
   $("#login-error").textContent = "";
@@ -293,12 +388,13 @@ async function startSignIn() {
   $("#login-dialog").showModal();
 }
 document.addEventListener("click", (ev) => { if (ev.target.closest("[data-sign-in]")) startSignIn(); });
-$("#login-cancel").onclick = () => { $("#login-dialog").close(); api("/api/heb/login/cancel", {}).catch(() => {}); };
-$("#login-dialog").addEventListener("cancel", () => api("/api/heb/login/cancel", {}).catch(() => {}));   // Esc key
+const cancelWindow = () => api("/api/heb/window/cancel", {}).catch(() => {});
+$("#login-cancel").onclick = () => { $("#login-dialog").close(); cancelWindow(); };
+$("#login-dialog").addEventListener("cancel", cancelWindow);                      // Esc key
 $("#login-done").onclick = async () => {
   const btn = $("#login-done"); busy(btn, true, "Saving…");
   try {
-    const h = await api("/api/heb/login/done", {});
+    const h = await api("/api/heb/window/done", {});
     if (h.error) { $("#login-error").textContent = h.error; return; }
     $("#login-dialog").close();
     toast(h.signed_in ? "Signed in to HEB" : "HEB didn't save a sign-in. Try again.");
@@ -306,6 +402,77 @@ $("#login-done").onclick = async () => {
     refreshHeb();
   } catch (e) { $("#login-error").textContent = e.message; }
   finally { busy(btn, false); }
+};
+
+async function startRepair() {
+  $("#repair-error").textContent = "";
+  try {
+    const r = await api("/api/heb/repair", {plan_id: plan ? plan.id : null});
+    $("#repair-item").textContent = r.item ? `showing ${r.item}` : "";
+  } catch (e) { if (e.status !== 409) { toast(e.message); return; } }
+  $("#repair-dialog").showModal();
+}
+document.addEventListener("click", (ev) => { if (ev.target.closest("[data-repair]")) startRepair(); });
+$("#repair-cancel").onclick = () => { $("#repair-dialog").close(); cancelWindow(); };
+$("#repair-dialog").addEventListener("cancel", cancelWindow);
+$("#repair-done").onclick = async () => {
+  const btn = $("#repair-done"); busy(btn, true, "Saving…");
+  try {
+    const h = await api("/api/heb/window/done", {});
+    if (h.error) { $("#repair-error").textContent = h.error; return; }
+    $("#repair-dialog").close();
+    if (h.found.includes("cartItemV2")) {
+      banner("good", "HEB connection fixed. Press <b>Add to HEB cart…</b> again.");
+    } else {
+      banner("warn", "The planner didn't see an add to cart in that window, so nothing changed. " + repairButton);
+    }
+  } catch (e) { $("#repair-error").textContent = e.message; }
+  finally { busy(btn, false); }
+};
+
+// ---- Changing a product ----
+let changing = null;
+function isoDaysFromNow(n) { const d = new Date(); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); }
+function openChange(item) {
+  const line = plan.lines.find((l) => l.item === item);
+  changing = item;
+  $("#change-title").textContent = `Change ${item}`;
+  $("#change-current").textContent = line && line.product ? `Now: ${line.product}${line.price != null ? " · " + money(line.price) : ""}` : "No product chosen yet.";
+  $("#change-q").value = item;
+  $("#change-results").hidden = true; $("#change-status").textContent = "";
+  $("#change-dialog").showModal();
+  searchProducts();
+}
+async function searchProducts() {
+  const q = $("#change-q").value.trim(); if (!q) return;
+  $("#change-status").textContent = "Searching HEB…"; $("#change-results").hidden = true;
+  try {
+    const found = await api(`/api/products?q=${encodeURIComponent(q)}`);
+    $("#change-status").textContent = found.length ? "" : "No products found. Try other words.";
+    $("#change-rows").innerHTML = found.map((p, i) => `
+      <tr><td>${esc(p.name)}<div class="note">${esc(p.pkg_qty)} ${esc(p.pkg_unit)}</div></td>
+          <td class="num">${money(p.price)}</td>
+          <td class="num"><button class="btn small primary" data-pick="${i}">Use this</button></td></tr>`).join("");
+    $("#change-rows").dataset.found = JSON.stringify(found);
+    $("#change-results").hidden = !found.length;
+  } catch (e) { $("#change-status").innerHTML = `<span class="missing">${failure(e)}</span>`; }
+}
+$("#change-search").onsubmit = (ev) => { ev.preventDefault(); searchProducts(); };
+$("#change-rows").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-pick]"); if (!b) return;
+  const product = JSON.parse($("#change-rows").dataset.found)[Number(b.dataset.pick)];
+  try {
+    await api("/api/products/pin", {item: changing, product});
+    $("#change-dialog").close(); toast(`${changing}: ${product.name}`);
+    plan = await api(`/api/plans/${plan.id}`); renderPlan();
+  } catch (e) { $("#change-status").innerHTML = `<span class="missing">${failure(e)}</span>`; }
+});
+$("#change-have").onclick = async () => {
+  try {   // "enough" for this week; it comes back on next week's list
+    await api("/api/pantry", {item: changing, qty: null, expires_on: isoDaysFromNow(7)});
+    $("#change-dialog").close(); toast(`${changing} is in your pantry for this week`);
+    plan = await api(`/api/plans/${plan.id}`); renderPlan();
+  } catch (e) { $("#change-status").innerHTML = `<span class="missing">${failure(e)}</span>`; }
 };
 
 // ---- This week ----
@@ -339,10 +506,11 @@ function renderPlan() {
     <tr>
       <td>${esc(l.item)}${l.used_by.length > 1 ? `<span class="shared">${l.used_by.length} recipes</span>` : ""}
         <div class="note">${esc(l.used_by.join(", "))}</div></td>
-      <td class="hide-sm">${esc(l.need)}${l.leftover ? `<div class="note">${esc(l.leftover)} left over</div>` : ""}</td>
+      <td class="hide-sm">${esc(l.need)}${l.on_hand ? `<div class="note">have ${esc(l.on_hand)}</div>` : ""}${l.leftover ? `<div class="note">${esc(l.leftover)} left over</div>` : ""}</td>
       <td class="num">${l.buy}</td>
       <td>${l.product ? esc(l.product) : `<span class="missing">No product yet</span>`}</td>
       <td class="num">${l.cost ? money(l.cost) : ""}</td>
+      <td class="num"><button class="btn small" data-change="${esc(l.item)}" ${plan.status === "carted" ? "disabled" : ""}>Change</button></td>
     </tr>`).join("");
 }
 
@@ -358,6 +526,10 @@ async function newPlan(extra = {}) {
 }
 
 $("#new-plan").onclick = () => newPlan();
+
+$("#lines").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-change]"); if (b) openChange(b.dataset.change);
+});
 
 $("#cards").addEventListener("click", (ev) => {
   const b = ev.target.closest("button"); if (!b) return;
@@ -415,6 +587,11 @@ $("#cart-confirm").onclick = async () => {
   try {
     const r = await api(`/api/plans/${plan.id}/cart`, {confirm: true});
     $("#cart-dialog").close();
+    if (r.failed.length) {
+      banner("warn", `Added ${r.added} items. Not added: ${esc(r.failed.map((f) => f.item).join(", "))}.`
+        + (r.repair ? " HEB changed its website. " + repairButton : ""));
+      plan = await api(`/api/plans/${plan.id}`); renderPlan(); return;
+    }
     banner("good", `Added ${r.added} items to your HEB cart. Edit it on <a href="https://www.heb.com/cart" target="_blank" rel="noopener">heb.com</a>, then press <b>Check my HEB cart</b> so the planner learns from your changes.`);
     plan = await api(`/api/plans/${plan.id}`); renderPlan();
   } catch (e) { $("#cart-dialog").close(); banner("warn", failure(e)); refreshHeb(); }
@@ -492,12 +669,69 @@ $("#recipe-rows").addEventListener("click", (ev) => {
   } else openCooked(b.dataset.cooked, b.dataset.title, null);
 });
 
+// ---- Pantry ----
+let pantryData = null;
+async function loadPantry() { pantryData = await api("/api/pantry"); renderPantry(); }
+function renderPantry() {
+  const d = pantryData;
+  $("#known-items").innerHTML = d.known.map((k) => `<option value="${esc(k)}">`).join("");
+  $("#pantry-rows").innerHTML = d.items.length ? d.items.map((p) => `
+    <tr>
+      <td>${esc(p.item)}${p.staple ? `<span class="shared">staple</span>` : ""}</td>
+      <td>${p.qty === 0 ? `<span class="missing">out</span>` : esc(p.amount)}</td>
+      <td class="hide-sm ${p.expired ? "expired" : ""}">${p.expires_on ? esc(p.expires_on) + (p.expired ? " (past)" : "") : ""}</td>
+      <td class="num">
+        <button class="btn small" data-edit="${esc(p.item)}">Edit</button>
+        <button class="btn small" data-remove="${esc(p.item)}">Remove</button>
+      </td>
+    </tr>`).join("") : `<tr><td colspan="4" class="empty">Nothing yet. Add what you have, or it fills in with leftovers after you order.</td></tr>`;
+  $("#staples").innerHTML = d.staples.length
+    ? d.staples.map((s) => `<span class="chip">${esc(s)}<button data-unstaple="${esc(s)}" aria-label="Not a staple">×</button></span>`).join("")
+    : `<span class="meta">None yet.</span>`;
+}
+function resetPantryForm() {
+  $("#pantry-form").reset(); $("#p-save").textContent = "Add"; $("#p-item").readOnly = false;
+}
+$("#pantry-form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const qty = $("#p-qty").value;
+  try {
+    pantryData = await api("/api/pantry", {item: $("#p-item").value, qty: qty === "" ? null : Number(qty),
+      unit: $("#p-unit").value, expires_on: $("#p-expires").value || null});
+    toast(`Saved ${$("#p-item").value}`); resetPantryForm(); renderPantry();
+  } catch (e) { toast(e.message); }
+};
+$("#pantry-rows").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("button"); if (!b) return;
+  if (b.dataset.remove) {
+    pantryData = await api("/api/pantry/remove", {item: b.dataset.remove}); renderPantry();
+  } else if (b.dataset.edit) {
+    const p = pantryData.items.find((x) => x.item === b.dataset.edit);
+    $("#p-item").value = p.item; $("#p-item").readOnly = true;
+    // Shown in the unit it's stored in (g, ml or a count), so editing never rounds it.
+    $("#p-qty").value = p.qty == null ? "" : Math.round(p.qty * 100) / 100;
+    if (![...$("#p-unit").options].some((o) => o.value === p.unit)) $("#p-unit").add(new Option(p.unit));
+    $("#p-unit").value = p.unit; $("#p-expires").value = p.expires_on || "";
+    $("#p-save").textContent = "Save"; $("#p-qty").focus();
+  }
+});
+$("#staples").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-unstaple]"); if (!b) return;
+  pantryData = await api("/api/staples", {item: b.dataset.unstaple, staple: false}); renderPantry();
+});
+$("#staple-form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const item = $("#s-item").value.trim(); if (!item) return;
+  pantryData = await api("/api/staples", {item, staple: true}); $("#s-item").value = ""; renderPantry();
+};
+
 // ---- Tabs ----
 document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
   document.querySelectorAll("nav button").forEach((x) => x.setAttribute("aria-selected", x === b));
-  $("#tab-week").hidden = b.dataset.tab !== "week";
-  $("#tab-recipes").hidden = b.dataset.tab !== "recipes";
-  if (b.dataset.tab === "recipes") loadRecipes(); else renderPlan();
+  for (const t of ["week", "recipes", "pantry"]) $(`#tab-${t}`).hidden = b.dataset.tab !== t;
+  if (b.dataset.tab === "recipes") loadRecipes();
+  else if (b.dataset.tab === "pantry") { resetPantryForm(); loadPantry(); }
+  else if (plan) api(`/api/plans/${plan.id}`).then((p) => { plan = p; renderPlan(); });  // pantry may have changed
 });
 
 refreshHeb();

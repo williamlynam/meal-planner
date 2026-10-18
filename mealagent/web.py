@@ -15,6 +15,7 @@ import uuid
 from importlib import resources
 
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
@@ -24,8 +25,9 @@ from . import db, learn, service
 JOBS: dict[str, dict] = {}
 _job_lock = threading.Lock()
 SIGN_IN_HINT = "HEB needs you to sign in."
-LOGIN: dict = {"state": "idle", "error": None, "cancel": False}   # state: idle | waiting | saving
-_login_done = threading.Event()
+# The HEB window you sign in with, or fix the connection with. state: idle | waiting | saving
+WINDOW: dict = {"state": "idle", "kind": None, "error": None, "cancel": False, "found": []}
+_window_done = threading.Event()
 
 
 def _plan_json(conn, plan_id: int, p) -> dict:
@@ -53,8 +55,27 @@ def _plan_json(conn, plan_id: int, p) -> dict:
     }
 
 
-def _error(status: int, message: str) -> JSONResponse:
-    return JSONResponse({"error": message}, status_code=status)
+def _error(status: int, message: str, **extra) -> JSONResponse:
+    return JSONResponse({"error": message, **extra}, status_code=status)
+
+
+def _outdated(text: str) -> bool:
+    """HEB rejected one of the server's query ids as no longer valid."""
+    return "Persisted query" in text or "PersistedQuery" in text
+
+
+def _heb_failure(e: Exception) -> JSONResponse:
+    """A failed HEB request, in words. HEB rotating its query ids is the usual cause,
+    and the page can fix that ("Fix HEB connection")."""
+    text = str(e)
+    if _outdated(text):
+        return _error(502, "HEB changed its website, so the planner needs HEB's new address "
+                           "for this. Nothing was added to your cart.", repair=True)
+    return _error(502, f"HEB didn't accept the request. Nothing was added to your cart. ({text[:200]})")
+
+
+async def _unexpected(request: Request, exc: Exception) -> JSONResponse:
+    return _error(500, f"Something went wrong: {type(exc).__name__}: {str(exc)[:200]}")
 
 
 async def _body(request: Request) -> dict:
@@ -187,12 +208,19 @@ async def add_to_cart(request: Request) -> Response:
     conn = db.connect()
     plan_id = request.path_params["plan_id"]
     try:
-        added = service.add_to_cart(conn, plan_id, service.load_plan(conn, plan_id))
+        p = service.load_plan(conn, plan_id)
     except service.NotFound as e:
         return _error(404, str(e))
+    try:
+        # Off the event loop: starting the HEB server and its requests take seconds.
+        # SQLite connections can't cross threads, so the worker opens its own.
+        added = await run_in_threadpool(lambda: service.add_to_cart(db.connect(), plan_id, p))
     except heb.AuthRequired:
         return _error(401, SIGN_IN_HINT)
-    return JSONResponse({"added": added})
+    except heb.ToolError as e:
+        return _heb_failure(e)
+    return JSONResponse({"added": len(added["added"]), "failed": added["failed"],
+                         "repair": any(_outdated(f["error"]) for f in added["failed"])})
 
 
 def review(request: Request) -> Response:
@@ -201,54 +229,147 @@ def review(request: Request) -> Response:
         out = service.review_cart(db.connect(), request.path_params["plan_id"])
     except heb.AuthRequired:
         return _error(401, SIGN_IN_HINT)
+    except heb.ToolError as e:
+        return _heb_failure(e)
     return JSONResponse([{"item": i, "action": a} for i, a in out])
 
 
 def heb_status(request: Request) -> Response:
     from .sources import heb_session
-    return JSONResponse({**heb_session.status(), "login": LOGIN["state"], "error": LOGIN["error"]})
+    return JSONResponse({**heb_session.status(), "window": WINDOW["state"], "kind": WINDOW["kind"],
+                         "error": WINDOW["error"], "found": WINDOW["found"]})
 
 
-def _run_login() -> None:
+def _run_window(kind: str, url: str | None) -> None:
+    """Hold an HEB window open in your browser until you press done or cancel on the
+    page (or 15 minutes pass): to sign in, or to record HEB's current query ids."""
     from .sources import heb_session
     try:
-        # Waits for "I'm signed in" on the page, or gives up after 15 minutes.
-        heb_session.login(lambda: _login_done.wait(timeout=900) and not LOGIN.get("cancel"))
-        LOGIN["error"] = None
+        if kind == "login":
+            heb_session.login(lambda: _window_done.wait(timeout=900) and not WINDOW["cancel"])
+        else:
+            found = heb_session.capture_queries(
+                url, lambda: (None if not _window_done.is_set() else not WINDOW["cancel"]))
+            WINDOW["found"] = sorted(found)
+        WINDOW["error"] = None
     except Exception as e:
-        LOGIN["error"] = f"{type(e).__name__}: {e}"
+        WINDOW["error"] = f"{type(e).__name__}: {e}"
     finally:
-        LOGIN["state"] = "idle"
+        WINDOW["state"] = "idle"
+
+
+def _open_window(kind: str, url: str | None = None) -> Response:
+    if WINDOW["state"] != "idle":
+        return _error(409, "an HEB window is already open")
+    WINDOW.update(state="waiting", kind=kind, error=None, cancel=False, found=[])
+    _window_done.clear()
+    threading.Thread(target=_run_window, args=(kind, url), daemon=True).start()
+    return JSONResponse({"window": "waiting", "kind": kind})
 
 
 async def heb_login(request: Request) -> Response:
     """Open your browser on HEB's sign-in page, the same window `mealagent login heb` uses."""
-    if LOGIN["state"] != "idle":
-        return _error(409, "a sign-in window is already open")
-    LOGIN.update(state="waiting", error=None, cancel=False)
-    _login_done.clear()
-    threading.Thread(target=_run_login, daemon=True).start()
-    return JSONResponse({"login": "waiting"})
+    return _open_window("login")
 
 
-async def heb_login_done(request: Request) -> Response:
-    """You've signed in: save the session from that window and close it."""
-    if LOGIN["state"] != "waiting":
-        return _error(409, "no sign-in window is open")
-    LOGIN["state"] = "saving"
-    _login_done.set()
+async def heb_repair(request: Request) -> Response:
+    """Open HEB on a cheap item from your list, so the page's own add-to-cart shows
+    which query ids HEB uses now."""
+    from urllib.parse import quote_plus
+    b = await _body(request)
+    conn = db.connect()
+    item = None
+    if b.get("plan_id"):
+        try:
+            adds, _ = service.cart_items(conn, service.load_plan(conn, int(b["plan_id"])))
+        except service.NotFound:
+            adds = []
+        priced = sorted((sp for _, sp in adds if sp["name"]), key=lambda sp: sp["price"] or 99)
+        item = priced[0]["name"] if priced else None
+    url = f"https://www.heb.com/search?q={quote_plus(item)}" if item else "https://www.heb.com/"
+    resp = _open_window("repair", url)
+    if resp.status_code == 200:
+        return JSONResponse({"window": "waiting", "kind": "repair", "item": item})
+    return resp
+
+
+async def window_done(request: Request) -> Response:
+    """You're done in the HEB window: save what it has (sign-in or query ids) and close it."""
+    if WINDOW["state"] != "waiting":
+        return _error(409, "no HEB window is open")
+    WINDOW["state"] = "saving"
+    _window_done.set()
     for _ in range(60):                                  # saving takes a few seconds
-        if LOGIN["state"] == "idle":
+        if WINDOW["state"] == "idle":
             break
         await asyncio.sleep(0.5)
     return heb_status(request)
 
 
-async def heb_login_cancel(request: Request) -> Response:
-    """Close the sign-in window without saving."""
-    if LOGIN["state"] == "waiting":
-        LOGIN["cancel"] = True
-        _login_done.set()
+async def window_cancel(request: Request) -> Response:
+    """Close the HEB window without saving."""
+    if WINDOW["state"] == "waiting":
+        WINDOW["cancel"] = True
+        _window_done.set()
+    return JSONResponse({"ok": True})
+
+
+def get_pantry(request: Request) -> Response:
+    return JSONResponse(service.pantry(db.connect()))
+
+
+async def set_pantry(request: Request) -> Response:
+    b = await _body(request)
+    item = str(b.get("item") or "").strip()
+    if not item:
+        return _error(400, "name the ingredient")
+    qty = b.get("qty")
+    if qty in ("", None):
+        qty = None
+    else:
+        try:
+            qty = float(qty)
+        except (TypeError, ValueError):
+            return _error(400, "the amount must be a number")
+        if qty < 0:
+            return _error(400, "the amount can't be negative")
+    service.set_pantry(db.connect(), item, qty, str(b.get("unit") or "ea"), b.get("expires_on"))
+    return JSONResponse(service.pantry(db.connect()))
+
+
+async def remove_pantry(request: Request) -> Response:
+    b = await _body(request)
+    service.remove_pantry(db.connect(), str(b.get("item") or ""))
+    return JSONResponse(service.pantry(db.connect()))
+
+
+async def set_staple(request: Request) -> Response:
+    b = await _body(request)
+    if not b.get("item"):
+        return _error(400, "name the ingredient")
+    service.set_staple(db.connect(), str(b["item"]), bool(b.get("staple")))
+    return JSONResponse(service.pantry(db.connect()))
+
+
+def search_products(request: Request) -> Response:
+    from .sources import heb
+    q = request.query_params.get("q", "").strip()
+    if not q:
+        return JSONResponse([])
+    try:
+        return JSONResponse(service.search_products(q))
+    except heb.AuthRequired:
+        return _error(401, SIGN_IN_HINT)
+    except heb.ToolError as e:
+        return _heb_failure(e)
+
+
+async def pin_product(request: Request) -> Response:
+    b = await _body(request)
+    product = b.get("product") or {}
+    if not b.get("item") or not product.get("product_id"):
+        return _error(400, "choose a product")
+    service.pin_product(db.connect(), str(b["item"]), product)
     return JSONResponse({"ok": True})
 
 
@@ -267,7 +388,7 @@ def create_app(port: int):
                 return await _error(415, "send JSON")(scope, receive, send)
         return await app(scope, receive, send)
 
-    inner = Starlette(routes=[
+    inner = Starlette(exception_handlers={Exception: _unexpected}, routes=[
         Route("/", index),
         Route("/api/plans/latest", latest),
         Route("/api/plans", new_plan, methods=["POST"]),
@@ -279,9 +400,16 @@ def create_app(port: int):
         Route("/api/jobs/{job_id}", get_job),
         Route("/api/heb", heb_status),
         Route("/api/heb/login", heb_login, methods=["POST"]),
-        Route("/api/heb/login/done", heb_login_done, methods=["POST"]),
-        Route("/api/heb/login/cancel", heb_login_cancel, methods=["POST"]),
+        Route("/api/heb/repair", heb_repair, methods=["POST"]),
+        Route("/api/heb/window/done", window_done, methods=["POST"]),
+        Route("/api/heb/window/cancel", window_cancel, methods=["POST"]),
         Route("/api/recipes", recipes),
+        Route("/api/pantry", get_pantry),
+        Route("/api/pantry", set_pantry, methods=["POST"]),
+        Route("/api/pantry/remove", remove_pantry, methods=["POST"]),
+        Route("/api/staples", set_staple, methods=["POST"]),
+        Route("/api/products", search_products),
+        Route("/api/products/pin", pin_product, methods=["POST"]),
         Route("/api/recipes/{recipe_id}/cooked", cooked, methods=["POST"]),
     ])
 

@@ -113,22 +113,30 @@ def cart_items(conn, p: Plan) -> tuple[list[tuple[LineItem, dict]], list[LineIte
     return adds, skipped
 
 
-def add_to_cart(conn, plan_id: int, p: Plan) -> int:
+def add_to_cart(conn, plan_id: int, p: Plan) -> dict:
     """Add the plan's products to your HEB cart. Only call this after you approved
-    the list. Records what was proposed, moves leftovers into the pantry and marks
-    the plan carted. Returns the number of items added."""
+    the list. Records what was added, moves its leftovers into the pantry and marks
+    the plan carted. Returns {"added": [items], "failed": [{"item", "error"}]}.
+    Raises ToolError, with HEB's reason, when nothing could be added."""
     from .sources import heb
     adds, _ = cart_items(conn, p)
     if not adds:
-        return 0
+        return {"added": [], "failed": []}
     with heb.server() as s:
-        heb.cart_add_many(s, [{"product_id": sp["product_id"], "sku_id": sp["sku_id"],
-                               "quantity": l.packages} for l, sp in adds])
+        res = heb.cart_add_many(s, [{"product_id": sp["product_id"], "sku_id": sp["sku_id"],
+                                     "quantity": l.packages} for l, sp in adds])
+    by_product = {str(sp["product_id"]): l.item for l, sp in adds}
+    failed = [{"item": by_product.get(f["product_id"], f["product_id"]), "error": f["error"]}
+              for f in res["failed"]]
+    added = [(l, sp) for l, sp in adds if str(sp["product_id"]) in set(res["added"])]
+    if not added:
+        raise heb.ToolError(f"none of the items could be added: {failed[0]['error'] if failed else ''}")
     conn.executemany(
         "INSERT INTO cart_event (plan_id, item, product_id, qty, action) VALUES (?,?,?,?,'proposed')",
-        [(plan_id, l.item, sp["product_id"], l.packages) for l, sp in adds])
+        [(plan_id, l.item, sp["product_id"], l.packages) for l, sp in added])
+    in_cart = {l.item for l, _ in added}
     for l in p.lines:                                 # leftovers become pantry stock
-        if l.leftover > 0:
+        if l.leftover > 0 and l.item in in_cart:
             conn.execute(
                 """INSERT INTO pantry (item, qty, unit, expires_on) VALUES (?,?,?,date('now','+7 days'))
                    ON CONFLICT(item) DO UPDATE SET qty=excluded.qty, unit=excluded.unit,
@@ -136,7 +144,7 @@ def add_to_cart(conn, plan_id: int, p: Plan) -> int:
                 (l.item, l.leftover, l.base_unit))
     conn.execute("UPDATE plan SET status='carted' WHERE id=?", (plan_id,))
     conn.commit()
-    return len(adds)
+    return {"added": [l.item for l, _ in added], "failed": failed}
 
 
 def review_cart(conn, plan_id: int) -> list[tuple[str, str]]:
@@ -169,3 +177,75 @@ def amount(x: float, base: str) -> str:
     if base == "ea":
         return f"{round(x, 2):g}"
     return f"{round(x, 2):g} {base}"
+
+
+# ---- Pantry and staples ----
+
+def pantry(conn) -> dict:
+    """What's on hand, what you always have, and ingredient names to suggest."""
+    staples = {r["item"] for r in conn.execute("SELECT item FROM ingredient WHERE staple=1")}
+    items = [{"item": r["item"], "qty": r["qty"], "unit": r["unit"],
+              "amount": "enough" if r["qty"] is None else amount(r["qty"], r["unit"]),
+              "expires_on": r["expires_on"], "staple": r["item"] in staples,
+              "expired": bool(r["expired"])}
+             for r in conn.execute(
+                 """SELECT *, (expires_on IS NOT NULL AND expires_on < date('now')) AS expired
+                    FROM pantry ORDER BY item""")]
+    known = [r["item"] for r in conn.execute(
+        "SELECT DISTINCT item FROM recipe_ingredient WHERE item IS NOT NULL ORDER BY item")]
+    return {"items": items, "staples": sorted(staples), "known": known}
+
+
+def set_pantry(conn, item: str, qty: float | None = None, unit: str = "ea",
+               expires_on: str | None = None) -> None:
+    """Record what you have. qty None means "enough"; 0 means you're out (buy it,
+    even if it's a staple)."""
+    item = item.strip().lower()
+    amt, base = (None, units.canon(unit)) if qty is None else units.to_base(qty, unit)
+    conn.execute("INSERT OR IGNORE INTO ingredient (item) VALUES (?)", (item,))
+    conn.execute(
+        """INSERT INTO pantry (item, qty, unit, expires_on) VALUES (?,?,?,?)
+           ON CONFLICT(item) DO UPDATE SET qty=excluded.qty, unit=excluded.unit,
+           expires_on=excluded.expires_on, updated_at=CURRENT_TIMESTAMP""",
+        (item, amt, base, expires_on or None))
+    conn.commit()
+
+
+def remove_pantry(conn, item: str) -> None:
+    conn.execute("DELETE FROM pantry WHERE item=?", (item,))
+    conn.commit()
+
+
+def set_staple(conn, item: str, staple: bool) -> None:
+    """A staple is assumed on hand and left off the list (unless the pantry says 0)."""
+    conn.execute("INSERT OR IGNORE INTO ingredient (item) VALUES (?)", (item,))
+    conn.execute("UPDATE ingredient SET staple=? WHERE item=?", (int(staple), item))
+    conn.commit()
+
+
+# ---- Choosing a product yourself ----
+
+def search_products(query: str, limit: int = 12) -> list[dict]:
+    """HEB products for a search, with the package size read from each label."""
+    from .sources import heb
+    with heb.server() as s:
+        found = heb.search(s, query, limit)
+    out = []
+    for p in found:
+        size = heb._size_from(p)
+        out.append({"product_id": str(p.get("product_id") or p.get("id") or p.get("productId")),
+                    "sku_id": str(p.get("sku") or p.get("sku_id") or p.get("skuId") or "") or None,
+                    "name": p.get("name"), "price": heb._price(p),
+                    "pkg_qty": size[0] if size else 1.0, "pkg_unit": size[1] if size else "ea"})
+    return out
+
+
+def pin_product(conn, item: str, product: dict) -> None:
+    """Use this HEB product for the ingredient from now on (as `mealagent prefer` does)."""
+    current = conn.execute("SELECT product_id FROM sku_pref WHERE item=?", (item,)).fetchone()
+    conn.execute("INSERT OR IGNORE INTO ingredient (item) VALUES (?)", (item,))
+    learn.record_cart_feedback(conn, None, item, current[0] if current else "", "swapped", {
+        "product_id": product["product_id"], "sku_id": product.get("sku_id"),
+        "name": product.get("name"), "price": product.get("price"),
+        "pkg_qty": product.get("pkg_qty") or 1.0,
+        "pkg_unit": units.canon(product.get("pkg_unit") or "ea")})

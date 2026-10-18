@@ -63,8 +63,17 @@ opens the planner at http://127.0.0.1:8765. It runs only on your computer.
   **Find HEB products** fills in anything without a product, showing progress.
   **Add to HEB cart…** lists exactly what will be added and adds nothing until
   you confirm. Afterwards, **Check my HEB cart** learns from your edits.
+  **Change** on a line searches HEB, so you can pick a different product (it's kept
+  for future plans) or mark that you already have the ingredient this week.
 - **Recipes** is your library. Search it, add a recipe to your next plan, and log
   that you cooked something, with a rating.
+- **Pantry** tracks what you have. Exact amounts come off the shopping list; leave
+  the amount blank for "enough", or set 0 when you run out. Leftovers from an order
+  land here with a 7-day use-by date. **Always have** lists staples, which never go
+  on the list.
+- **Fix HEB connection** (top right) is for when HEB changes its website and adding
+  to the cart stops working: you add and remove one item in an HEB window, and the
+  planner learns HEB's new request ids from it.
 
 The command line below does the same things.
 
@@ -133,6 +142,6 @@ Tune the weights with `--waste-weight` and `--cost-weight`. Preference comes fro
 ## Next steps
 
 - Recipes from any site: paste a link and save it like an NYT recipe.
-- A weekly scheduled `plan`, and pantry and product pinning in the browser UI.
+- A weekly scheduled `plan`.
 - Swap detection in `review`: match new cart items to ingredients automatically.
 - Servings scaling (recipes store `servings`; the optimizer doesn't scale yet).

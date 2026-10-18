@@ -11,9 +11,12 @@ class FakeServer:
         self.calls = []
 
     def call(self, tool, **args):
+        return check(tool, self.call_raw(tool, **args))
+
+    def call_raw(self, tool, **args):
         self.calls.append((tool, args))
         res = self.responses[tool]
-        return check(tool, res(args) if callable(res) else res)
+        return res(args) if callable(res) else res
 
 
 # Shape of nyt-cooking-mcp's get_recipe (extract.recipe)
@@ -53,9 +56,23 @@ def test_heb_errors_are_raised():
 
 
 def test_heb_cart_add_confirms():
-    s = FakeServer({heb.T_CART_ADD_MANY: {"success": True, "added": []}})
-    heb.cart_add_many(s, [{"product_id": "1", "sku_id": "2", "quantity": 1}])
-    assert s.calls[0][1]["confirm"] is True
+    s = FakeServer({heb.T_CART_ADD_MANY: {"success": True, "added": [{"product_id": "1"}]}})
+    res = heb.cart_add_many(s, [{"product_id": "1", "sku_id": "2", "quantity": 1}])
+    assert s.calls[0][1]["confirm"] is True and res == {"added": ["1"], "failed": []}
+
+
+def test_heb_cart_add_reports_each_item():
+    # Shape of texas-grocery-mcp's cart_add_many when some items fail.
+    s = FakeServer({heb.T_CART_ADD_MANY: {
+        "success": False, "error": True, "code": "PARTIAL_FAILURE",
+        "message": "1 of 2 item(s) could not be added to cart.",
+        "added": [{"product_id": 1, "sku_id": "a", "quantity": 1}],
+        "failed": [{"product_id": 2, "sku_id": "b", "quantity": 1, "code": "EXCEPTION",
+                    "error": "Persisted query hash for 'cartItemV2' is no longer valid"}]}})
+    res = heb.cart_add_many(s, [{"product_id": "1", "sku_id": "a", "quantity": 1},
+                                {"product_id": "2", "sku_id": "b", "quantity": 1}])
+    assert res["added"] == ["1"] and res["failed"][0]["product_id"] == "2"
+    assert "no longer valid" in res["failed"][0]["error"]
 
 
 def test_heb_choose_product_reads_sku(monkeypatch):
