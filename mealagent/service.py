@@ -16,7 +16,8 @@ class NotFound(LookupError):
 def make_plan(conn, k: int = 4, pool: int = 30, max_minutes: int | None = None,
               include: list[str] = (), exclude: list[str] = (),
               weights: Weights | None = None) -> tuple[int, Plan]:
-    """Pick k recipes, save the plan as proposed, and return (plan id, plan).
+    """Pick k recipes and return (plan id, plan). The plan is a draft, replacing any
+    earlier draft, until you add it to your cart (add_to_cart saves it).
     `include` recipes are always in it; `exclude` recipes never are."""
     prefs = learn.recipe_preferences(conn)
     every = catalog.load_recipes(conn)
@@ -28,7 +29,8 @@ def make_plan(conn, k: int = 4, pool: int = 30, max_minutes: int | None = None,
     p = run_plan(forced + others[:pool], k, prefs, catalog.load_packages(conn),
                  catalog.load_pantry(conn), catalog.load_staples(conn), weights or Weights(),
                  [r.id for r in forced])
-    cur = conn.execute("INSERT INTO plan (score) VALUES (?)", (p.score,))
+    discard_drafts(conn)
+    cur = conn.execute("INSERT INTO plan (score, status) VALUES (?, 'draft')", (p.score,))
     conn.executemany("INSERT INTO plan_recipe VALUES (?,?)",
                      [(cur.lastrowid, r.id) for r in p.recipes])
     conn.commit()
@@ -40,14 +42,105 @@ def load_plan(conn, plan_id: int) -> Plan:
     ids = [r[0] for r in conn.execute("SELECT recipe_id FROM plan_recipe WHERE plan_id=?", (plan_id,))]
     if not ids:
         raise NotFound(f"no plan #{plan_id}")
-    recipes = [r for r in catalog.load_recipes(conn) if r.id in ids]
-    return run_plan(recipes, len(recipes), {}, catalog.load_packages(conn),
-                    catalog.load_pantry(conn), catalog.load_staples(conn))
+    recipes = [r for r in catalog.load_recipes(conn, include_removed=True) if r.id in ids]
+    packages = catalog.load_packages(conn)
+    p = run_plan(recipes, len(recipes), {}, packages,
+                 catalog.load_pantry(conn), catalog.load_staples(conn))
+    _apply_buy_counts(conn, plan_id, p, packages)
+    return p
+
+
+def _apply_buy_counts(conn, plan_id: int, p: Plan, packages: dict) -> None:
+    """Use your package counts for this plan (set_buy) in place of the planner's.
+    An item on two lines ("1 onion", "1/2 cup onion") gets the count once."""
+    counts = dict(conn.execute("SELECT item, packages FROM plan_override WHERE plan_id=?", (plan_id,)))
+    seen: set[str] = set()
+    for l in p.lines:
+        if l.item not in counts:
+            continue
+        first = l.item not in seen
+        seen.add(l.item)
+        n = counts[l.item] if first else 0
+        pkg = packages.get(l.item)
+        l.packages, l.note = n, "your count" if first else "counted on the other line"
+        l.cost = n * pkg.price if pkg and pkg.price is not None else None
+        l.leftover = l.waste_frac = 0.0
+        if pkg:
+            pkg_amt, pkg_base = units.to_base(pkg.qty, pkg.unit)
+            if pkg_base == l.base_unit and pkg_amt > 0:
+                l.leftover = max(0.0, n * pkg_amt - (l.need - l.on_hand))
+                l.waste_frac = l.leftover / pkg_amt if pkg.perishable else 0.0
+
+
+def set_buy(conn, plan_id: int, item: str, packages: int | None) -> None:
+    """Buy this many packages of an item for this plan; None goes back to the planner's count."""
+    if packages is None:
+        conn.execute("DELETE FROM plan_override WHERE plan_id=? AND item=?", (plan_id, item))
+    else:
+        conn.execute("INSERT OR REPLACE INTO plan_override (plan_id, item, packages) VALUES (?,?,?)",
+                     (plan_id, item, packages))
+    conn.commit()
+
+
+def set_package_size(conn, item: str, qty: float, unit: str) -> None:
+    """Say how much one package of the item's HEB product holds, in the recipe's
+    units if you like ("Fresh Garlic" holds about 10 cloves), so the planner can
+    count packages instead of assuming one. Kept for future plans."""
+    conn.execute("""UPDATE sku_pref SET pkg_qty=?, pkg_unit=?, confidence=MAX(confidence, 0.8),
+                    updated_at=CURRENT_TIMESTAMP WHERE item=?""", (qty, units.canon(unit), item))
+    conn.commit()
+
+
+DRAFT = ("draft", "proposed")                 # 'proposed' is what drafts were called before
+ORDERED = ("carted", "done")
+
+
+def discard_drafts(conn) -> None:
+    """Drop unordered plans: only plans you added to your cart are kept."""
+    drafts = [r[0] for r in conn.execute(
+        f"SELECT id FROM plan WHERE status IN {DRAFT}")]
+    if drafts:
+        marks = ",".join("?" * len(drafts))
+        conn.execute(f"UPDATE cook_log SET plan_id = NULL WHERE plan_id IN ({marks})", drafts)
+        conn.execute(f"DELETE FROM plan WHERE id IN ({marks})", drafts)   # recipes, counts cascade
+        conn.commit()
 
 
 def latest_plan_id(conn) -> int | None:
-    row = conn.execute("SELECT MAX(id) FROM plan").fetchone()
-    return row[0]
+    """The plan to show: your draft, else the plan you ordered last."""
+    row = conn.execute(f"SELECT MAX(id) FROM plan WHERE status IN {DRAFT}").fetchone()
+    if row[0]:
+        return row[0]
+    row = conn.execute(f"SELECT id FROM plan WHERE status IN {ORDERED} "
+                       "ORDER BY created_at DESC, id DESC LIMIT 1").fetchone()
+    return row[0] if row else None
+
+
+def clear_history(conn, ratings: bool = False) -> int:
+    """Forget the plans you ordered: their recipes, counts and cart records, and so
+    when you cooked things. Your current draft stays. With `ratings`, your ratings
+    go too. Returns how many plans were removed."""
+    ordered = [r[0] for r in conn.execute(f"SELECT id FROM plan WHERE status IN {ORDERED}")]
+    conn.execute("DELETE FROM cart_event")
+    conn.execute("DELETE FROM cook_log")
+    if ordered:
+        conn.execute(f"DELETE FROM plan WHERE id IN ({','.join('?' * len(ordered))})", ordered)
+    if ratings:
+        conn.execute("DELETE FROM rating")
+    conn.commit()
+    return len(ordered)
+
+
+def history(conn) -> list[dict]:
+    """Plans you ordered, newest first: {id, ordered_at, cost, recipes: [{id, title, image}]}."""
+    out = []
+    for p in conn.execute(f"SELECT id, created_at, cost FROM plan WHERE status IN {ORDERED} "
+                          "ORDER BY created_at DESC, id DESC"):
+        recipes = [dict(r) for r in conn.execute(
+            """SELECT r.id, r.title, r.image FROM plan_recipe pr JOIN recipe r ON r.id = pr.recipe_id
+               WHERE pr.plan_id = ? ORDER BY r.title""", (p["id"],))]
+        out.append({"id": p["id"], "ordered_at": p["created_at"], "cost": p["cost"], "recipes": recipes})
+    return out
 
 
 def lines_to_match(conn, plan_id: int | None = None) -> dict[str, LineItem]:
@@ -142,7 +235,9 @@ def add_to_cart(conn, plan_id: int, p: Plan) -> dict:
                    ON CONFLICT(item) DO UPDATE SET qty=excluded.qty, unit=excluded.unit,
                    expires_on=excluded.expires_on, updated_at=CURRENT_TIMESTAMP""",
                 (l.item, l.leftover, l.base_unit))
-    conn.execute("UPDATE plan SET status='carted' WHERE id=?", (plan_id,))
+    # Saved now, dated today: this is the week you cooked these recipes.
+    conn.execute("UPDATE plan SET status='carted', created_at=CURRENT_TIMESTAMP, cost=? WHERE id=?",
+                 (round(sum(l.cost or 0 for l, _ in added), 2), plan_id))
     conn.commit()
     return {"added": [l.item for l, _ in added], "failed": failed}
 
@@ -176,7 +271,10 @@ def amount(x: float, base: str) -> str:
                 return f"{x / units.VOLUME[unit]:.2g} {unit}"
     if base == "ea":
         return f"{round(x, 2):g}"
-    return f"{round(x, 2):g} {base}"
+    n = round(x, 2)
+    if n != 1 and base in units.COUNT:                   # "10 cloves", "2 bunches"
+        base += "es" if base.endswith(("ch", "sh")) else "s"
+    return f"{n:g} {base}"
 
 
 # ---- Pantry and staples ----
@@ -247,10 +345,13 @@ def search_products(query: str, limit: int = 12) -> list[dict]:
     out = []
     for p in found:
         size = heb._size_from(p)
-        out.append({"product_id": str(p.get("product_id") or p.get("id") or p.get("productId")),
+        pid = str(p.get("product_id") or p.get("id") or p.get("productId"))
+        out.append({"product_id": pid,
                     "sku_id": str(p.get("sku") or p.get("sku_id") or p.get("skuId") or "") or None,
                     "name": p.get("name"), "price": heb._price(p),
-                    "pkg_qty": size[0] if size else 1.0, "pkg_unit": size[1] if size else "ea"})
+                    "pkg_qty": size[0] if size else 1.0, "pkg_unit": size[1] if size else "ea",
+                    "url": heb.product_url(pid, p.get("name")), "image": p.get("image_url"),
+                    "aisle": p.get("aisle")})
     return out
 
 
@@ -294,3 +395,102 @@ def suggest_covers(conn, item: str) -> list[str]:
     known = _known(conn)
     found = [k for k in known if any(t in k for t in targets)]   # "low-sodium chicken broth"
     return [t for t in dict.fromkeys(found + targets) if t != n]
+
+
+# ---- Adding recipes ----
+
+def _save_recipe(conn, r: dict, use_llm: bool = True) -> int:
+    from . import db, normalize
+    db.upsert_recipe(conn, r, saved=True)
+    parsed = normalize.parse_lines(conn, r["ingredient_lines"], use_llm=use_llm)
+    db.set_ingredients(conn, r["id"], parsed)
+    conn.commit()
+    return len(parsed)
+
+
+def sync_nyt(conn, pages: int = 50, refresh: bool = False, use_llm: bool = True,
+             on_start: Callable[[int, int], None] = lambda saved, todo: None,
+             on_recipe: Callable[[str, int], None] = lambda title, n: None,
+             on_note: Callable[[str], None] = lambda text: None) -> None:
+    """Pull your NYT Cooking saved recipes and parse their ingredients. Each recipe is
+    saved as it finishes, and recipes already fully parsed are skipped unless
+    `refresh`. Recipes you've unsaved on NYT are hidden (they come back if you save
+    them again), and recipes without a photo, author or rating get them.
+    on_start(saved, to do) once, on_recipe(title, ingredients) per recipe, on_note(text)
+    for the other steps."""
+    from .sources import nyt
+    done = {r[0] for r in conn.execute(
+        """SELECT recipe_id FROM recipe_ingredient GROUP BY recipe_id
+           HAVING SUM(raw NOT IN (SELECT raw FROM parse_cache)) = 0""")}
+    with nyt.server() as s:
+        saved, complete = nyt.list_all_saved(s, pages)
+        ids = {str(i.get("id") or i.get("recipe_id")) for i in saved}
+        todo = [i for i in saved if refresh or str(i.get("id") or i.get("recipe_id")) not in done]
+        on_start(len(saved), len(todo))
+        for item in todo:
+            r = nyt.get(s, str(item.get("id") or item.get("recipe_id")))
+            r["image"] = r.get("image") or _photo(r.get("url"))
+            on_recipe(r["title"], _save_recipe(conn, r, use_llm))
+        # Saved on NYT again after being unsaved: back in the library (parsed already).
+        conn.executemany("UPDATE recipe SET removed = 0 WHERE removed = 2 AND id = ?",
+                         [(i,) for i in ids])
+        if complete:                                     # only a full list proves "unsaved"
+            rows = conn.execute("SELECT id, title FROM recipe WHERE id NOT LIKE 'web-%' AND removed = 0").fetchall()
+            gone = [r for r in rows if r["id"] not in ids]
+            conn.executemany("UPDATE recipe SET removed = 2 WHERE id = ?", [(r["id"],) for r in gone])
+            conn.commit()
+            if gone:
+                on_note(f"Hid {len(gone)} you've unsaved on NYT: " + ", ".join(r["title"] for r in gone))
+        # Photos, authors and ratings for recipes synced before those were kept.
+        missing = conn.execute(
+            """SELECT id, title, url, image, rating FROM recipe
+               WHERE removed = 0 AND url IS NOT NULL AND (image IS NULL OR
+                     (rating IS NULL AND id NOT LIKE 'web-%'))""").fetchall()
+        if missing:
+            on_note(f"Getting photos for {len(missing)} recipes…")
+        for r in missing:
+            if r["rating"] is None and not r["id"].startswith("web-"):
+                d = nyt.get(s, r["id"])
+                conn.execute("""UPDATE recipe SET author = COALESCE(author, ?), rating = ?,
+                                rating_count = ? WHERE id = ?""",
+                             (d.get("author"), d.get("rating"), d.get("rating_count"), r["id"]))
+            if r["image"] is None:
+                conn.execute("UPDATE recipe SET image = ? WHERE id = ?",
+                             (_photo(r["url"], browser=r["id"].startswith("web-")), r["id"]))
+            conn.commit()
+
+
+def _photo(url: str | None, browser: bool = False) -> str | None:
+    from .sources import web_recipe
+    return web_recipe.page_image(url, use_browser=browser) if url else None
+
+
+def import_text(conn, title: str, ingredient_lines: list[str], total_minutes: int | None = None,
+                servings: float | None = None) -> dict:
+    """Add a recipe you pasted (after checking what was read from it):
+    {"id", "title", "ingredients"}. Raises web_recipe.NotARecipe without ingredients."""
+    from .sources import web_recipe
+    r = web_recipe.text_recipe(title, ingredient_lines, total_minutes, servings)
+    return {"id": r["id"], "title": r["title"], "ingredients": _save_recipe(conn, r)}
+
+
+def remove_recipe(conn, recipe_id: str, removed: bool = True) -> None:
+    """Take a recipe out of your library, or put it back. It's hidden, not deleted,
+    so past plans and ratings keep it; NYT sync doesn't bring back one you removed."""
+    conn.execute("UPDATE recipe SET removed = ? WHERE id = ?", (1 if removed else 0, recipe_id))
+    conn.commit()
+
+
+def import_recipe(conn, url: str) -> dict:
+    """Add the recipe at a link to your library: {"id", "title", "ingredients"}.
+    NYT Cooking links use your NYT subscription; other sites are read from the
+    recipe data they embed (sources/web_recipe.py). Raises web_recipe.NotARecipe."""
+    from .sources import nyt, web_recipe
+    m = web_recipe.NYT_LINK.search(url)
+    if m:
+        with nyt.server() as s:
+            r = nyt.get(s, m.group(1))
+        r["image"] = r.get("image") or _photo(r.get("url") or url)
+    else:
+        r = web_recipe.fetch(url)
+    return {"id": r["id"], "title": r["title"], "ingredients": _save_recipe(conn, r)}

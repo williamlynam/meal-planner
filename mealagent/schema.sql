@@ -102,3 +102,20 @@ CREATE TABLE IF NOT EXISTS substitute (
   covers      TEXT NOT NULL,
   PRIMARY KEY (pantry_item, covers)
 );
+
+-- "Buy 2 of these this week": your count for one plan, over the planner's.
+CREATE TABLE IF NOT EXISTS plan_override (
+  plan_id   INTEGER REFERENCES plan(id) ON DELETE CASCADE,
+  item      TEXT NOT NULL,
+  packages  INTEGER NOT NULL,
+  PRIMARY KEY (plan_id, item)
+);
+
+-- Your rating for a recipe: one per recipe, a new one replaces it. When you cooked
+-- it comes from the plans you ordered (plan.status 'carted'), not from here.
+CREATE TABLE IF NOT EXISTS rating (
+  recipe_id  TEXT PRIMARY KEY REFERENCES recipe(id),
+  stars      INTEGER NOT NULL,             -- 1..5
+  again      INTEGER,                      -- would make it again
+  rated_at   TEXT DEFAULT CURRENT_TIMESTAMP
+);

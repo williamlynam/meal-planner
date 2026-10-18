@@ -21,6 +21,7 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from . import catalog, db, learn, service
+from .sources import heb as heb_links
 
 JOBS: dict[str, dict] = {}
 _job_lock = threading.Lock()
@@ -32,7 +33,8 @@ _window_done = threading.Event()
 
 def _plan_json(conn, plan_id: int, p) -> dict:
     row = conn.execute("SELECT created_at, status FROM plan WHERE id=?", (plan_id,)).fetchone()
-    urls = {r["id"]: r["url"] for r in conn.execute("SELECT id, url FROM recipe")}
+    info = {r["id"]: r for r in conn.execute(
+        "SELECT id, url, image, author, rating, rating_count FROM recipe")}
     prefs = {r["item"]: r for r in conn.execute("SELECT * FROM sku_pref")}
     covered = catalog.covered_by(conn)
     lines = []
@@ -43,19 +45,29 @@ def _plan_json(conn, plan_id: int, p) -> dict:
             "on_hand": service.amount(l.on_hand, l.base_unit) if l.on_hand else "",
             "buy": l.packages, "product": sp["name"] if sp else None,
             "product_id": sp["product_id"] if sp else None,
+            "product_url": heb_links.product_url(sp["product_id"], sp["name"]) if sp else None,
             "price": sp["price"] if sp else None, "cost": l.cost,
             "leftover": service.amount(l.leftover, l.base_unit) if l.leftover > 1e-6 else "",
-            "waste": round(l.waste_frac, 2), "used_by": l.used_by, "note": l.note})
+            "waste": round(l.waste_frac, 2), "used_by": l.used_by, "note": l.note,
+            "recipe_unit": l.base_unit, "your_count": l.note == "your count",
+            "pkg_qty": sp["pkg_qty"] if sp else None, "pkg_unit": sp["pkg_unit"] if sp else None,
+            # The package is sold in units the recipe can't be converted to, so the
+            # planner assumed one package; setting its size fixes that.
+            "size_unknown": l.note.startswith("recipe uses")})
     return {
-        "id": plan_id, "created_at": row["created_at"], "status": row["status"],
+        "id": plan_id, "created_at": row["created_at"],
+        # A draft until you add it to your cart; then it's saved, dated that day.
+        "status": "ordered" if row["status"] in service.ORDERED else "draft",
         "score": round(p.score, 2), "cost": round(p.cost, 2), "waste": round(p.waste, 2),
         "recipes": [{"id": r.id, "title": r.title, "minutes": r.minutes, "tags": r.tags,
-                     "url": urls.get(r.id)} for r in p.recipes],
+                     **{k: info[r.id][k] for k in ("url", "image", "author", "rating", "rating_count")}}
+                    for r in p.recipes],
         "lines": lines,
         "unmatched": sum(1 for l in lines if l["buy"] and not l["product"]),
         "not_buying": [{"item": l["item"], "why": f"covered by {covered[l['item']]}"
-                        if l["item"] in covered else "in your pantry"}
-                       for l in lines if not l["buy"]],
+                        if l["item"] in covered else "you set 0" if l["note"] == "your count"
+                        else "in your pantry"}
+                       for l in lines if not l["buy"] and l["note"] != "counted on the other line"],
     }
 
 
@@ -127,62 +139,165 @@ async def new_plan(request: Request) -> Response:
 def recipes(request: Request) -> Response:
     conn = db.connect()
     prefs = learn.recipe_preferences(conn)
+    removed = request.query_params.get("removed") == "1"     # the ones you can restore
     rows = conn.execute(
-        """SELECT r.id, r.title, r.url, r.total_minutes, r.tags, r.saved,
-                  (SELECT rating FROM cook_log c WHERE c.recipe_id = r.id AND rating IS NOT NULL
-                   ORDER BY logged_at DESC LIMIT 1) AS rating,
-                  (SELECT MAX(logged_at) FROM cook_log c WHERE c.recipe_id = r.id AND cooked = 1)
-                   AS last_cooked,
+        """SELECT r.id, r.title, r.url, r.total_minutes, r.tags, r.saved, r.image, r.author,
+                  r.rating AS site_rating, r.rating_count,
+                  (SELECT stars FROM rating y WHERE y.recipe_id = r.id) AS rating,
+                  (SELECT again FROM rating y WHERE y.recipe_id = r.id) AS again,
+                  (SELECT MAX(p.created_at) FROM plan_recipe pr JOIN plan p ON p.id = pr.plan_id
+                   WHERE pr.recipe_id = r.id AND p.status IN ('carted', 'done')) AS last_cooked,
                   (SELECT COUNT(*) FROM recipe_ingredient i WHERE i.recipe_id = r.id) AS n_ingredients
-           FROM recipe r ORDER BY r.title""").fetchall()
+           FROM recipe r WHERE (r.removed > 0) = ? ORDER BY r.title""", (removed,)).fetchall()
     return JSONResponse([{
         "id": r["id"], "title": r["title"], "url": r["url"], "minutes": r["total_minutes"],
         "tags": json.loads(r["tags"] or "[]"), "saved": bool(r["saved"]), "rating": r["rating"],
+        "again": bool(r["again"]),
         "last_cooked": r["last_cooked"], "ingredients": r["n_ingredients"],
+        "image": r["image"], "author": r["author"], "site_rating": r["site_rating"],
+        "rating_count": r["rating_count"], "source": "web" if r["id"].startswith("web-") else "nyt",
         "preference": round(prefs.get(r["id"], 0), 2)} for r in rows])
 
 
-async def cooked(request: Request) -> Response:
+async def rate(request: Request) -> Response:
+    """Your 1-5 rating for a recipe, replacing any earlier one."""
     b = await _body(request)
-    rating = b.get("rating")
-    if rating is not None and rating not in (1, 2, 3, 4, 5):
-        return _error(400, "rating must be 1 to 5")
-    learn.log_cooked(db.connect(), request.path_params["recipe_id"], b.get("plan_id"),
-                     not b.get("skipped", False), rating, b.get("again"))
+    stars = b.get("rating")
+    if stars not in (1, 2, 3, 4, 5) or isinstance(stars, bool):
+        return _error(400, "pick 1 to 5 stars")
+    rid = request.path_params["recipe_id"]
+    conn = db.connect()
+    if not conn.execute("SELECT 1 FROM recipe WHERE id=?", (rid,)).fetchone():
+        return _error(404, "no such recipe")
+    learn.rate(conn, rid, stars, b.get("again"))
     return JSONResponse({"ok": True})
 
 
-def _run_job(job: dict, plan_id: int | None) -> None:
-    from .sources import heb
-    conn = db.connect()
+async def read_text(request: Request) -> Response:
+    """What a pasted recipe looks like to the planner, for you to check before adding."""
+    from .sources.web_recipe import NotARecipe, parse_text
+    text = str((await _body(request)).get("text") or "")
     try:
-        missing = service.lines_to_match(conn, plan_id)
-        job["total"] = len(missing)
+        r = parse_text(text)
+    except NotARecipe as e:
+        return _error(400, str(e))
+    return JSONResponse({"title": r["title"], "ingredients": r["ingredient_lines"],
+                         "minutes": r["total_minutes"], "servings": r["servings"]})
 
-        def progress(item, pick, error):
-            job["items"].append({"item": item, "product": pick["name"] if pick else None,
-                                 "price": pick["price"] if pick else None, "error": error})
 
-        service.match(conn, missing, progress)
-    except heb.AuthRequired:
-        job["error"], job["sign_in"] = SIGN_IN_HINT, True
-    except Exception as e:
-        job["error"] = f"{type(e).__name__}: {e}"
-    finally:
-        job["done"] = True
+async def start_import_text(request: Request) -> Response:
+    """Add a pasted recipe, as you checked it; its ingredients are parsed like any recipe's."""
+    b = await _body(request)
+    lines = b.get("ingredients")
+    if not isinstance(lines, list) or not all(isinstance(l, str) for l in lines):
+        return _error(400, "ingredients must be a list of lines")
+    if not any(l.strip() for l in lines):
+        return _error(400, "add at least one ingredient")
+    try:
+        minutes = int(b["minutes"]) if b.get("minutes") not in (None, "") else None
+        servings = float(b["servings"]) if b.get("servings") not in (None, "") else None
+    except (TypeError, ValueError):
+        return _error(400, "time and servings must be numbers")
+
+    def work(job):
+        job["total"] = 1
+        r = service.import_text(db.connect(), str(b.get("title") or ""), lines, minutes, servings)
+        job["items"].append({"item": r["title"], "detail": f"{r['ingredients']} ingredients",
+                             "recipe_id": r["id"], "error": None})
+
+    return _start_job("recipe import", work)
+
+
+def plan_history(request: Request) -> Response:
+    return JSONResponse(service.history(db.connect()))
+
+
+async def clear_history(request: Request) -> Response:
+    """Forget ordered plans (and, if asked, ratings). The page asks you to confirm first."""
+    b = await _body(request)
+    if b.get("confirm") is not True:
+        return _error(400, "confirm clearing your history first")
+    removed = service.clear_history(db.connect(), ratings=b.get("ratings") is True)
+    return JSONResponse({"removed": removed})
+
+
+def _start_job(kind: str, work) -> Response:
+    """Run work(job) on a background thread; the page polls /api/jobs/{id}. One at a
+    time, since each runs the local model or HEB's server."""
+    with _job_lock:
+        running = next((j for j in JOBS.values() if not j["done"]), None)
+        if running:
+            return _error(409, f"wait for the {running['kind']} that's running to finish")
+        job = {"id": uuid.uuid4().hex, "kind": kind, "items": [], "total": None, "done": False,
+               "error": None, "sign_in": False}
+        JOBS[job["id"]] = job
+
+    def run():
+        from .sources import heb
+        from .sources.web_recipe import NotARecipe
+        try:
+            work(job)
+        except heb.AuthRequired:
+            job["error"], job["sign_in"] = SIGN_IN_HINT, True
+        except NotARecipe as e:
+            job["error"] = str(e)
+        except Exception as e:
+            job["error"] = f"{type(e).__name__}: {e}"
+        finally:
+            job["done"] = True
+
+    threading.Thread(target=run, daemon=True).start()
+    return JSONResponse(job)
 
 
 async def start_match(request: Request) -> Response:
     b = await _body(request)
     plan_id = None if b.get("all") else request.path_params["plan_id"]
-    with _job_lock:
-        if any(not j["done"] for j in JOBS.values()):
-            return _error(409, "a product search is already running")
-        job = {"id": uuid.uuid4().hex, "items": [], "total": None, "done": False, "error": None,
-               "sign_in": False}
-        JOBS[job["id"]] = job
-    threading.Thread(target=_run_job, args=(job, plan_id), daemon=True).start()
-    return JSONResponse(job)
+
+    def work(job):
+        conn = db.connect()                              # on the job's own thread
+        missing = service.lines_to_match(conn, plan_id)
+        job["total"] = len(missing)
+        service.match(conn, missing, lambda item, pick, error: job["items"].append(
+            {"item": item, "product": pick["name"] if pick else None,
+             "price": pick["price"] if pick else None, "error": error}))
+
+    return _start_job("product search", work)
+
+
+async def start_sync(request: Request) -> Response:
+    """Pull your NYT saved recipes and parse new ones."""
+    from .sources.mcp_client import AuthRequired
+
+    def work(job):
+        def started(saved, todo):
+            job["total"], job["saved"] = todo, saved
+        try:
+            service.sync_nyt(
+                db.connect(), on_start=started,
+                on_recipe=lambda title, n: job["items"].append(
+                    {"item": title, "detail": f"{n} ingredients", "error": None}),
+                on_note=lambda text: job.setdefault("notes", []).append(text))
+        except AuthRequired:
+            job["error"] = ("NYT Cooking needs you to sign in again. In a terminal, run "
+                            "`mealagent login nyt`.")
+
+    return _start_job("NYT sync", work)
+
+
+async def start_import(request: Request) -> Response:
+    """Add a recipe from a link."""
+    url = str((await _body(request)).get("url") or "").strip()
+    if not url:
+        return _error(400, "paste a link to a recipe")
+
+    def work(job):
+        job["total"] = 1
+        r = service.import_recipe(db.connect(), url)
+        job["items"].append({"item": r["title"], "detail": f"{r['ingredients']} ingredients",
+                             "recipe_id": r["id"], "error": None})
+
+    return _start_job("recipe import", work)
 
 
 def get_job(request: Request) -> Response:
@@ -363,6 +478,44 @@ def suggest_covers(request: Request) -> Response:
     return JSONResponse({"suggested": service.suggest_covers(db.connect(), item) if item else []})
 
 
+async def set_package_size(request: Request) -> Response:
+    b = await _body(request)
+    try:
+        qty = float(b.get("pkg_qty"))
+    except (TypeError, ValueError):
+        return _error(400, "the package size must be a number")
+    if qty <= 0 or not b.get("item") or not b.get("pkg_unit"):
+        return _error(400, "give the item, and a size above 0 with its unit")
+    service.set_package_size(db.connect(), str(b["item"]), qty, str(b["pkg_unit"]))
+    return JSONResponse({"ok": True})
+
+
+async def set_buy(request: Request) -> Response:
+    b = await _body(request)
+    n = b.get("packages")
+    if n is not None and (not isinstance(n, int) or isinstance(n, bool) or n < 0 or n > 99):
+        return _error(400, "buy a whole number from 0 to 99, or leave it blank")
+    if not b.get("item"):
+        return _error(400, "name the item")
+    conn = db.connect()
+    plan_id = request.path_params["plan_id"]
+    try:
+        service.load_plan(conn, plan_id)
+    except service.NotFound as e:
+        return _error(404, str(e))
+    service.set_buy(conn, plan_id, str(b["item"]), n)
+    return JSONResponse(_plan_json(conn, plan_id, service.load_plan(conn, plan_id)))
+
+
+async def remove_recipe(request: Request) -> Response:
+    b = await _body(request)
+    rid = request.path_params["recipe_id"]
+    if not db.connect().execute("SELECT 1 FROM recipe WHERE id=?", (rid,)).fetchone():
+        return _error(404, "no such recipe")
+    service.remove_recipe(db.connect(), rid, b.get("removed", True) is not False)
+    return JSONResponse({"ok": True})
+
+
 def search_products(request: Request) -> Response:
     from .sources import heb
     q = request.query_params.get("q", "").strip()
@@ -423,7 +576,16 @@ def create_app(port: int):
         Route("/api/substitutes", suggest_covers),
         Route("/api/products", search_products),
         Route("/api/products/pin", pin_product, methods=["POST"]),
-        Route("/api/recipes/{recipe_id}/cooked", cooked, methods=["POST"]),
+        Route("/api/products/size", set_package_size, methods=["POST"]),
+        Route("/api/plans/{plan_id:int}/buy", set_buy, methods=["POST"]),
+        Route("/api/recipes/{recipe_id}/rate", rate, methods=["POST"]),
+        Route("/api/plans/history", plan_history),
+        Route("/api/plans/history/clear", clear_history, methods=["POST"]),
+        Route("/api/recipes/sync", start_sync, methods=["POST"]),
+        Route("/api/recipes/{recipe_id}/remove", remove_recipe, methods=["POST"]),
+        Route("/api/recipes/import", start_import, methods=["POST"]),
+        Route("/api/recipes/read-text", read_text, methods=["POST"]),
+        Route("/api/recipes/import-text", start_import_text, methods=["POST"]),
     ])
 
     async def app(scope, receive, send):

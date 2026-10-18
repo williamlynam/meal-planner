@@ -58,15 +58,32 @@ mealagent ui
 
 opens the planner at http://127.0.0.1:8765. It runs only on your computer.
 
-- **This week** makes a plan. **Keep** a recipe to hold it, **Swap** one to replace
-  just that recipe, and read the shopping list with HEB products and prices.
+- **This week** makes a plan. It's a draft (a new plan replaces it) until you add
+  it to your HEB cart; then it's saved, dated that week. **Keep** a recipe to hold
+  it, **Swap** one to replace just that recipe, **Rate** it, and read the shopping
+  list with HEB products and prices.
   **Find HEB products** fills in anything without a product, showing progress.
   **Add to HEB cart…** lists exactly what will be added and adds nothing until
   you confirm. Afterwards, **Check my HEB cart** learns from your edits.
   **Change** on a line searches HEB, so you can pick a different product (it's kept
-  for future plans) or mark that you already have the ingredient this week.
-- **Recipes** is your library. Search it, add a recipe to your next plan, and log
-  that you cooked something, with a rating.
+  for future plans) or mark that you already have the ingredient this week. It also
+  sets quantities: how much one package holds, in the recipe's units if you like
+  (one garlic bulb is about 5 cloves, so 10 cloves buys 2 bulbs; kept for future
+  plans), or a plain "buy 3" for this week only.
+- **Recipes** is your library. Search it, **Add to plan**, and **Rate** recipes
+  (a new rating replaces the old one). When you cooked a recipe comes from the
+  plans you ordered. **Sync NYT recipes** pulls new saves
+  from your NYT box. **Add a recipe from a link** takes NYT Cooking links and most
+  recipe sites: it reads the recipe data the page publishes for search engines,
+  opening the page in your browser off-screen when a site refuses plain requests.
+  (`mealagent add URL` does the same from the command line.) **Paste text** takes
+  a recipe copied from anywhere: the planner reads its title, ingredients, time and
+  servings, and shows them for you to fix before adding it. Cards show each
+  recipe's photo, author and rating. The ••• on a card can **Remove** a recipe:
+  it's hidden, not deleted, so past plans keep it, and **Removed** lists them to
+  restore. Recipes you unsave on NYT are hidden by the next sync and come back if
+  you save them again.
+- **History** lists the plans you ordered, by week, with their recipes and cost.
 - **Pantry** tracks what you have. Exact amounts come off the shopping list; leave
   the amount blank for "enough", or set 0 when you run out. Leftovers from an order
   land here with a 7-day use-by date. **Also covers** says what an item stands in for
@@ -89,7 +106,7 @@ mealagent plan -k 4                # re-plan with real package sizes and prices
 mealagent cart 2                   # shows the diff; nothing is added until you say yes
 # ...edit the cart on heb.com, check out...
 mealagent review 2                 # learns kept/removed items
-mealagent cooked <recipe-id> -r 4 --again
+mealagent rate <recipe-id> 4 --again
 ```
 
 Other useful commands:
@@ -122,9 +139,9 @@ Tune the weights with `--waste-weight` and `--cost-weight`. Preference comes fro
 `learn.py`, and every part of it is plain SQL you can inspect:
 
 - a bonus for recipes in your saved box
-- your ratings for the recipe
+- your rating for the recipe
 - your average rating for its tags
-- a penalty if you cooked it in the last 3 weeks
+- a penalty if you cooked it in the last 3 weeks (a plan you ordered counts as cooking it)
 
 ## Layout
 
@@ -143,7 +160,6 @@ Tune the weights with `--waste-weight` and `--cost-weight`. Preference comes fro
 
 ## Next steps
 
-- Recipes from any site: paste a link and save it like an NYT recipe.
 - A weekly scheduled `plan`.
 - Swap detection in `review`: match new cart items to ingredients automatically.
 - Servings scaling (recipes store `servings`; the optimizer doesn't scale yet).

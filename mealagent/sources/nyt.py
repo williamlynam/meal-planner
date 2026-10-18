@@ -60,6 +60,38 @@ def _ingredient_lines(raw) -> list[str]:
     return [l for l in out if l]
 
 
+def _name(v) -> str | None:
+    """An author as text: "Ali Slagle", {"name": ...} or a list of either."""
+    if isinstance(v, list):
+        names = [n for n in (_name(x) for x in v) if n]
+        return ", ".join(names) or None
+    if isinstance(v, dict):
+        v = v.get("name")
+    return str(v).strip() or None if v else None
+
+
+def _image(v) -> str | None:
+    """An image URL from a string, {"url": ...} or a list (the first, usually largest)."""
+    if isinstance(v, list):
+        return next((u for u in (_image(x) for x in v) if u), None)
+    if isinstance(v, dict):
+        v = v.get("url") or v.get("contentUrl")
+    return v if isinstance(v, str) and v.startswith("http") else None
+
+
+def _rating(v) -> dict:
+    """{"rating": 4.2, "rating_count": 20860} from NYT's or schema.org's shape."""
+    if not isinstance(v, dict):
+        return {"rating": None, "rating_count": None}
+    avg = v.get("average", v.get("ratingValue"))
+    count = v.get("count", v.get("ratingCount", v.get("reviewCount")))
+    try:
+        return {"rating": round(float(avg), 1) if avg not in (None, "") else None,
+                "rating_count": int(float(count)) if count not in (None, "") else None}
+    except (TypeError, ValueError):
+        return {"rating": None, "rating_count": None}
+
+
 def to_recipe(d: dict) -> dict:
     """Map whatever shape the server returns onto our recipe dict."""
     d = d.get("recipe", d) if isinstance(d, dict) else d
@@ -77,6 +109,9 @@ def to_recipe(d: dict) -> dict:
         "servings": float(m.group()) if m else None,
         "total_minutes": _minutes(_first(d, "total_time", "totalTime", "time", "cookingTime")),
         "tags": [str(t).lower() for t in tags][:20],
+        "author": _name(_first(d, "author", "byline")),
+        "image": _image(_first(d, "image", "image_url", "thumbnail", "thumbnailUrl")),
+        **_rating(_first(d, "rating", "aggregateRating")),
         "ingredient_lines": _ingredient_lines(
             _first(d, "ingredients", "ingredient_groups", "recipeIngredient", default=[])),
     }
@@ -93,16 +128,22 @@ def _items(res) -> list[dict]:
 
 
 def list_saved(srv: MCPServer, pages: int = 5) -> list[dict]:
+    return list_all_saved(srv, pages)[0]
+
+
+def list_all_saved(srv: MCPServer, max_pages: int = 50) -> tuple[list[dict], bool]:
+    """(your saved recipes, whether that's all of them). Only a complete list can say
+    a recipe is no longer saved."""
     out = []
-    for page in range(1, pages + 1):
+    for page in range(1, max_pages + 1):
         res = srv.call(T_SAVED, page=page)
         batch = _items(res)
         if not batch:
-            break
+            return out, True
         out += batch
         if isinstance(res, dict) and res.get("total") and len(out) >= res["total"]:
-            break
-    return out
+            return out, True
+    return out, False
 
 
 def login(srv: MCPServer, nyt_s_cookie: str, user_id: str) -> object:

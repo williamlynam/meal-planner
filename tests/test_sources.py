@@ -272,3 +272,65 @@ def test_heb_server_ignores_imperva_script_on_real_pages():
     block = '<html><script src="/_Incapsula_Resource?x=1"></script>Please verify you are a human</html>'
     assert not heb_server._detect_real_block(None, page)
     assert heb_server._detect_real_block(None, block)
+
+
+RECIPE_PAGE = """<html><head>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [
+  {"@type": "WebPage", "name": "ignore me"},
+  {"@type": ["Recipe", "NewsArticle"], "name": "Smitten&#39;s Lentil Soup",
+   "recipeIngredient": ["1 <b>large</b> onion, diced", "2 cups red lentils", ""],
+   "prepTime": "PT15M", "cookTime": "PT1H", "recipeYield": ["4", "4 servings"],
+   "recipeCategory": "Soup", "recipeCuisine": ["Turkish"], "keywords": "lentils, weeknight"}]}
+</script></head><body></body></html>"""
+
+
+def test_reads_recipe_data_from_a_page():
+    from mealagent.sources import web_recipe
+    d = web_recipe.find_recipe(RECIPE_PAGE)
+    r = web_recipe.to_web_recipe(d, "https://example.com/lentil-soup/")
+    assert r["title"] == "Smitten's Lentil Soup"
+    assert r["ingredient_lines"] == ["1 large onion, diced", "2 cups red lentils"]
+    assert r["total_minutes"] == 75 and r["servings"] == 4
+    assert r["tags"][:3] == ["soup", "turkish", "lentils"]
+    assert r["id"].startswith("web-") and r["id"] == web_recipe.to_web_recipe(d, "https://example.com/lentil-soup")["id"]
+    assert web_recipe.find_recipe("<html>no recipe here</html>") is None
+
+
+def test_bad_links_are_refused_before_fetching():
+    from mealagent.sources import web_recipe
+    for url in ("example.com/soup", "file:///etc/passwd", "javascript:alert(1)"):
+        with pytest.raises(web_recipe.NotARecipe):
+            web_recipe.fetch(url)
+
+
+PASTED = """# Grandma's Chicken Soup
+Serves 6 | Total time: 1 hour 30 minutes
+
+Ingredients
+- 1 whole chicken (about 4 lb)
+- 3 carrots, sliced
+For the noodles:
+• 2 cups egg noodles
+Salt and pepper to taste
+
+Instructions
+1. Put the chicken in a pot.
+2. Add 2 cups water."""
+
+
+def test_reads_a_pasted_recipe():
+    from mealagent.sources import web_recipe
+    r = web_recipe.parse_text(PASTED)
+    assert r["title"] == "Grandma's Chicken Soup"
+    assert r["ingredient_lines"] == ["1 whole chicken (about 4 lb)", "3 carrots, sliced",
+                                     "2 cups egg noodles", "Salt and pepper to taste"]
+    assert r["total_minutes"] == 90 and r["servings"] == 6
+    # No headings: the lines that start with an amount, up to the steps.
+    r = web_recipe.parse_text("Pesto Pasta\n1 lb spaghetti\n½ cup pesto\nDirections\n2 cups water")
+    assert r["title"] == "Pesto Pasta" and r["ingredient_lines"] == ["1 lb spaghetti", "½ cup pesto"]
+    with pytest.raises(web_recipe.NotARecipe):
+        web_recipe.parse_text("   \n ")
+    with pytest.raises(web_recipe.NotARecipe):
+        web_recipe.text_recipe("Soup", ["", "  "])
+    a = web_recipe.text_recipe("Soup", ["1 leek"])
+    assert a["id"].startswith("web-text-") and a == web_recipe.text_recipe("Soup", [" 1 leek ", ""])

@@ -56,7 +56,7 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def _close_leftovers(offscreen_only: bool) -> None:
+def _close_leftovers(offscreen_only: bool, profile: Path = PROFILE) -> None:
     """End browsers still running on this profile. A launch on a profile that's
     already open just hands its page to the running browser, which never opens our
     debugging port, so every renewal would fail. One is left behind when the
@@ -64,29 +64,29 @@ def _close_leftovers(offscreen_only: bool) -> None:
     marker = "-32000" if offscreen_only else ""          # off-screen windows are ours
     if os.name == "nt":
         script = ("Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*"
-                  f"{PROFILE}*' -and $_.CommandLine -like '*{marker}*' -and "
+                  f"{profile}*' -and $_.CommandLine -like '*{marker}*' -and "
                   "$_.CommandLine -notlike '*--type=*' } | ForEach-Object { $_.ProcessId }")
         out = subprocess.run(["powershell", "-NoProfile", "-Command", script],
                              capture_output=True, text=True, timeout=60).stdout
         for pid in out.split():
             subprocess.run(["taskkill", "/T", "/F", "/PID", pid], capture_output=True)
     else:
-        subprocess.run(["pkill", "-f", f"--user-data-dir={PROFILE}.*{marker}"], capture_output=True)
+        subprocess.run(["pkill", "-f", f"--user-data-dir={profile}.*{marker}"], capture_output=True)
     time.sleep(1)                                        # let it release the profile
 
 
 @contextmanager
-def _browser(url: str, offscreen: bool):
+def _browser(url: str, offscreen: bool, profile: Path = PROFILE):
     """Start the browser as a normal program on `url`, yield a CDP endpoint, then close it."""
     # Off-screen renewals only clear off-screen leftovers, so they never close a
     # sign-in window you're using; signing in starts clean.
-    _close_leftovers(offscreen_only=offscreen)
+    _close_leftovers(offscreen_only=offscreen, profile=profile)
     port = _free_port()
-    args = [_browser_exe(), f"--user-data-dir={PROFILE}", f"--remote-debugging-port={port}",
+    args = [_browser_exe(), f"--user-data-dir={profile}", f"--remote-debugging-port={port}",
             "--no-first-run", "--no-default-browser-check", url]
     if offscreen:
         args[1:1] = ["--window-position=-32000,-32000", "--window-size=800,600"]
-    PROFILE.mkdir(parents=True, exist_ok=True)
+    profile.mkdir(parents=True, exist_ok=True)
     proc = subprocess.Popen(args)
     endpoint = f"http://127.0.0.1:{port}"
     try:
@@ -280,3 +280,36 @@ def fresh() -> dict:
     with _browser(HOME, offscreen=True) as endpoint:
         time.sleep(5)                                    # let the page and bot check load untouched
         return _save(_grab(endpoint, wait_for_token_s=20))
+
+
+WEB_PROFILE = Path.home() / ".mealagent" / "web-browser"   # recipe sites; kept apart from HEB's
+
+
+def page_html(url: str, wait_s: float = 25) -> str:
+    """A page's HTML as your browser sees it, loaded off-screen like a normal visit,
+    for sites that refuse plain requests (their bot protection answers 403)."""
+    from playwright.sync_api import sync_playwright
+
+    with _browser(url, offscreen=True, profile=WEB_PROFILE) as endpoint, sync_playwright() as p:
+        for _ in range(30):
+            try:
+                browser = p.chromium.connect_over_cdp(endpoint)
+                break
+            except Exception:
+                time.sleep(1)
+        else:
+            raise RuntimeError("Couldn't connect to the browser window.")
+        host = url.split("/")[2]
+        deadline, html = time.time() + wait_s, ""
+        while time.time() < deadline:                   # wait for the page and any bot check
+            page = next((pg for pg in browser.contexts[0].pages if host in pg.url), None)
+            if page:
+                try:
+                    html = page.content()
+                except Exception:                       # navigating (a bot check redirecting)
+                    html = ""
+                if "application/ld+json" in html:
+                    break
+            time.sleep(1)
+        browser.close()
+    return html

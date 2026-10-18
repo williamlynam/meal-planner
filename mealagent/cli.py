@@ -6,11 +6,12 @@
   mealagent login nyt|heb        sign in once (NYT cookie, or a browser window for HEB)
   mealagent tools                list the tools both MCP servers expose (verify names)
   mealagent sync                 pull your NYT saved recipes, parse ingredients
+  mealagent add URL              add a recipe from a link (any site with recipe data)
   mealagent plan -k 4            pick recipes, print shopping list, save as proposed
   mealagent match PLAN           find HEB products for ingredients that don't have one
   mealagent cart PLAN            show the cart diff, add to HEB cart after you approve
   mealagent review PLAN          after you edit the cart on heb.com, learn from it
-  mealagent cooked RECIPE -r 4   log a meal and rating
+  mealagent rate RECIPE 4        rate a recipe (when you cooked it comes from your orders)
   mealagent prefer ITEM ID       pin an HEB product for an ingredient
   mealagent pantry ITEM QTY UNIT record what's on hand (QTY 0 = out, buy it)
   mealagent ui                   open the planner in your browser
@@ -192,23 +193,22 @@ def sync(pages: int = 5, offline_parse: bool = False,
     if reparse:
         _reparse(conn)
         return
-    from .sources import nyt
-    done = {r[0] for r in conn.execute(
-        """SELECT recipe_id FROM recipe_ingredient GROUP BY recipe_id
-           HAVING SUM(raw NOT IN (SELECT raw FROM parse_cache)) = 0""")}
-    with nyt.server() as s:
-        saved = nyt.list_saved(s, pages)
-        todo = [i for i in saved
-                if refresh or str(i.get("id") or i.get("recipe_id")) not in done]
-        con.print(f"{len(saved)} saved recipes, {len(saved) - len(todo)} already synced")
-        for item in todo:
-            rid = str(item.get("id") or item.get("recipe_id"))
-            r = nyt.get(s, rid)
-            db.upsert_recipe(conn, r, saved=True)
-            parsed = normalize.parse_lines(conn, r["ingredient_lines"], use_llm=not offline_parse)
-            db.set_ingredients(conn, r["id"], parsed)
-            conn.commit()
-            con.print(f"  ✓ {r['title']} ({len(parsed)} ingredients)")
+    service.sync_nyt(
+        conn, pages, refresh, use_llm=not offline_parse,
+        on_start=lambda saved, todo: con.print(f"{saved} saved recipes, {saved - todo} already synced"),
+        on_recipe=lambda title, n: con.print(f"  ✓ {title} ({n} ingredients)"))
+
+
+@app.command("add")
+def add_recipe(url: str):
+    """Add a recipe from a link (NYT Cooking or any site that publishes recipe data)."""
+    from .sources.web_recipe import NotARecipe
+    try:
+        r = service.import_recipe(db.connect(), url)
+    except NotARecipe as e:
+        con.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    con.print(f"✓ {r['title']} ({r['ingredients']} ingredients)")
 
 
 def _reparse(conn) -> None:
@@ -352,12 +352,11 @@ def prefer(item: str, product_id: str, pkg_qty: Optional[float] = None,
 
 
 @app.command()
-def cooked(recipe_id: str, rating: Optional[int] = typer.Option(None, "-r", min=1, max=5),
-           again: Optional[bool] = typer.Option(None, "--again/--not-again"),
-           skipped: bool = False, plan_id: Optional[int] = None):
-    """Log that you cooked (or skipped) a recipe."""
-    learn.log_cooked(db.connect(), recipe_id, plan_id, not skipped, rating, again)
-    con.print("✓ logged")
+def rate(recipe_id: str, stars: int = typer.Argument(..., min=1, max=5),
+         again: Optional[bool] = typer.Option(None, "--again/--not-again")):
+    """Rate a recipe 1-5 (replaces your earlier rating)."""
+    learn.rate(db.connect(), recipe_id, stars, again)
+    con.print("✓ rated")
 
 
 @app.command()

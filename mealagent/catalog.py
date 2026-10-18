@@ -6,8 +6,11 @@ import json
 from .optimizer import Ingredient, Package, Recipe
 
 
-def load_recipes(conn, max_minutes: int | None = None, saved_only: bool = False) -> list[Recipe]:
-    q = "SELECT * FROM recipe WHERE 1=1"
+def load_recipes(conn, max_minutes: int | None = None, saved_only: bool = False,
+                 include_removed: bool = False) -> list[Recipe]:
+    """Recipes to plan with. Removed ones are left out, except when reloading a past
+    plan that used them (include_removed)."""
+    q = "SELECT * FROM recipe WHERE 1=1" if include_removed else "SELECT * FROM recipe WHERE removed = 0"
     args: list = []
     if max_minutes:
         q += " AND (total_minutes IS NULL OR total_minutes <= ?)"

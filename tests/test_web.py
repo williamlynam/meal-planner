@@ -57,11 +57,15 @@ def test_cart_needs_confirm_and_only_adds_matched(client, monkeypatch):
         "added": 1, "failed": [], "repair": False}
 
 
-def test_cooked_rating(client, conn):
-    assert client.post("/api/recipes/1/cooked", json={"rating": 6}).status_code == 400
-    assert client.post("/api/recipes/1/cooked", json={"rating": 5, "again": True}).json() == {"ok": True}
+def test_rate_replaces_your_rating(client, conn):
+    assert client.post("/api/recipes/1/rate", json={"rating": 6}).status_code == 400
+    assert client.post("/api/recipes/1/rate", json={}).status_code == 400
+    assert client.post("/api/recipes/nope/rate", json={"rating": 4}).status_code == 404
+    assert client.post("/api/recipes/1/rate", json={"rating": 2}).json() == {"ok": True}
+    client.post("/api/recipes/1/rate", json={"rating": 5, "again": True})
     tacos = next(r for r in client.get("/api/recipes").json() if r["id"] == "1")
-    assert tacos["rating"] == 5 and tacos["last_cooked"]
+    assert tacos["rating"] == 5 and tacos["again"] is True and tacos["last_cooked"] is None
+    assert conn.execute("SELECT COUNT(*) FROM rating").fetchone()[0] == 1
 
 
 def test_refuses_other_sites_and_hosts(client):
@@ -79,8 +83,9 @@ def test_amounts_read_like_a_recipe():
     assert service.amount(56.7, "g") == "2 oz"
     assert service.amount(236.588, "ml") == "1 cup"
     assert service.amount(14.7868, "ml") == "1 tbsp"
-    assert service.amount(3, "clove") == "3 clove"
+    assert service.amount(3, "clove") == "3 cloves"
     assert service.amount(2, "ea") == "2"
+    assert service.amount(1, "can") == "1 can" and service.amount(0.5, "bunch") == "0.5 bunches"
 
 
 @pytest.mark.parametrize("finish,saved", [("done", True), ("cancel", False)])
@@ -224,7 +229,7 @@ def test_nothing_added_offers_the_fix(client, conn, monkeypatch):
     r = client.post(f"/api/plans/{p['id']}/cart", json={"confirm": True})
     assert r.status_code == 502 and r.json()["repair"] is True
     assert conn.execute("SELECT COUNT(*) FROM cart_event").fetchone()[0] == 0
-    assert conn.execute("SELECT status FROM plan WHERE id=?", (p["id"],)).fetchone()[0] == "proposed"
+    assert conn.execute("SELECT status FROM plan WHERE id=?", (p["id"],)).fetchone()[0] == "draft"
 
 
 def test_pantry_takes_items_off_the_list(client):
@@ -237,7 +242,7 @@ def test_pantry_takes_items_off_the_list(client):
     client.post("/api/pantry", json={"item": "cilantro", "qty": 0.25, "unit": "bunch"})
     p = client.get(f"/api/plans/{p['id']}").json()
     lines = {l["item"]: l for l in p["lines"]}
-    assert lines["bread"]["buy"] == 0 and lines["cilantro"]["on_hand"] == "0.25 bunch"
+    assert lines["bread"]["buy"] == 0 and lines["cilantro"]["on_hand"] == "0.25 bunches"
 
     client.post("/api/pantry/remove", json={"item": "bread"})
     p = client.get(f"/api/plans/{p['id']}").json()
@@ -307,3 +312,255 @@ def test_substitute_suggestions(client, conn):
     assert client.get("/api/substitutes?item=chicken stock").json()["suggested"][-1] == "chicken broth"
     assert client.get("/api/substitutes?item=lemon").json()["suggested"] == ["lemon juice", "lemon zest"]
     assert client.get("/api/substitutes?item=").json()["suggested"] == []
+
+
+def test_package_size_in_recipe_units(client, conn):
+    db.set_ingredients(conn, "4", [{"raw": "10 garlic cloves", "item": "garlic", "qty": 10, "unit": "clove"}])
+    conn.execute("""INSERT INTO sku_pref (item, product_id, name, pkg_qty, pkg_unit, price)
+                    VALUES ('garlic', '9', 'Fresh Garlic', 1, 'ea', 0.5)""")
+    conn.commit()
+    p = client.post("/api/plans", json={"k": 2, "include": ["1", "4"]}).json()
+    garlic = next(l for l in p["lines"] if l["item"] == "garlic")
+    assert garlic["size_unknown"] and garlic["buy"] == 1 and garlic["recipe_unit"] == "clove"
+
+    # One bulb holds about 5 cloves: 10 cloves is 2 bulbs.
+    assert client.post("/api/products/size", json={"item": "garlic", "pkg_qty": 5,
+                                                   "pkg_unit": "cloves"}).json() == {"ok": True}
+    garlic = next(l for l in client.get(f"/api/plans/{p['id']}").json()["lines"] if l["item"] == "garlic")
+    assert garlic["buy"] == 2 and garlic["cost"] == 1.0 and not garlic["size_unknown"]
+    assert client.post("/api/products/size", json={"item": "garlic", "pkg_qty": 0, "pkg_unit": "clove"}).status_code == 400
+
+
+def test_buy_count_for_one_plan(client, conn):
+    p = client.post("/api/plans", json={"k": 2, "include": ["1", "2"]}).json()     # 1 bunch cilantro
+    p2 = client.post(f"/api/plans/{p['id']}/buy", json={"item": "cilantro", "packages": 3}).json()
+    line = next(l for l in p2["lines"] if l["item"] == "cilantro")
+    assert line["buy"] == 3 and line["your_count"] and line["cost"] == pytest.approx(1.8)
+    assert line["leftover"] == "2 bunches" and line["waste"] == 2.0
+    p2 = client.post(f"/api/plans/{p['id']}/buy", json={"item": "cilantro", "packages": 0}).json()
+    assert p2["not_buying"] == [{"item": "cilantro", "why": "you set 0"}]
+    p2 = client.post(f"/api/plans/{p['id']}/buy", json={"item": "cilantro", "packages": None}).json()
+    assert next(l for l in p2["lines"] if l["item"] == "cilantro")["buy"] == 1
+    assert client.post(f"/api/plans/{p['id']}/buy", json={"item": "cilantro", "packages": 1.5}).status_code == 400
+    client.post(f"/api/plans/{p['id']}/buy", json={"item": "cilantro", "packages": 3})
+    other = client.post("/api/plans", json={"k": 2, "include": ["1", "2"]}).json()   # a new draft
+    assert next(l for l in other["lines"] if l["item"] == "cilantro")["buy"] == 1
+    assert client.post(f"/api/plans/{p['id']}/buy", json={"item": "cilantro", "packages": 1}).status_code == 404
+
+
+def _wait(client, job):
+    import time
+    for _ in range(100):
+        if job["done"]:
+            return job
+        time.sleep(0.05)
+        job = client.get(f"/api/jobs/{job['id']}").json()
+    raise AssertionError("job didn't finish")
+
+
+def test_add_recipe_from_a_link(client, conn, monkeypatch):
+    from mealagent import normalize
+    from mealagent.sources import nyt, web_recipe
+    monkeypatch.setattr(normalize, "_parse_with_llm",
+                        lambda lines: [normalize.parse_line_fallback(l) for l in lines])
+    monkeypatch.setattr(web_recipe, "fetch", lambda url: {
+        "id": "web-abc", "title": "Lentil Soup", "url": url, "servings": 4, "total_minutes": 40,
+        "tags": ["soup"], "ingredient_lines": ["1 onion", "2 cups red lentils"]})
+    job = _wait(client, client.post("/api/recipes/import", json={"url": "https://example.com/soup"}).json())
+    assert job["error"] is None and job["items"][0]["item"] == "Lentil Soup"
+    soup = next(r for r in client.get("/api/recipes").json() if r["id"] == "web-abc")
+    assert soup["ingredients"] == 2 and soup["url"] == "https://example.com/soup"
+
+    # NYT links go through the NYT server (your subscription), not a page fetch.
+    class Srv:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    monkeypatch.setattr(nyt, "server", lambda: Srv())
+    monkeypatch.setattr(nyt, "get", lambda s, rid: {"id": rid, "title": "NYT Soup", "url": None,
+                                                    "tags": [], "ingredient_lines": ["1 leek"]})
+    job = _wait(client, client.post("/api/recipes/import", json={
+        "url": "https://cooking.nytimes.com/recipes/1024503-marry-me-chicken"}).json())
+    assert job["items"][0]["item"] == "NYT Soup"
+    assert any(r["id"] == "1024503" for r in client.get("/api/recipes").json())
+
+    def not_a_recipe(url):
+        raise web_recipe.NotARecipe("That page doesn't include a recipe the planner can read.")
+
+    monkeypatch.setattr(web_recipe, "fetch", not_a_recipe)
+    job = _wait(client, client.post("/api/recipes/import", json={"url": "https://example.com/blog"}).json())
+    assert job["error"].startswith("That page doesn't include")
+    assert client.post("/api/recipes/import", json={"url": ""}).status_code == 400
+
+
+def test_sync_nyt_from_the_page(client, monkeypatch):
+    from mealagent.sources.mcp_client import AuthRequired
+
+    def fake_sync(conn, on_start, on_recipe, **kw):
+        on_start(5, 2)
+        on_recipe("Chicken Paprikash", 12)
+        on_recipe("Overnight Oats", 7)
+
+    monkeypatch.setattr(service, "sync_nyt", fake_sync)
+    job = _wait(client, client.post("/api/recipes/sync", json={}).json())
+    assert job["kind"] == "NYT sync" and job["total"] == 2 and job["saved"] == 5
+    assert [i["item"] for i in job["items"]] == ["Chicken Paprikash", "Overnight Oats"]
+
+    def signed_out(conn, on_start, on_recipe, **kw):
+        raise AuthRequired("login required")
+
+    monkeypatch.setattr(service, "sync_nyt", signed_out)
+    job = _wait(client, client.post("/api/recipes/sync", json={}).json())
+    assert "mealagent login nyt" in job["error"]
+
+
+def test_remove_and_restore_a_recipe(client, conn):
+    p = client.post("/api/plans", json={"k": 2}).json()
+    conn.execute("UPDATE plan SET status='carted' WHERE id=?", (p["id"],))   # ordered, so it's kept
+    conn.commit()
+    assert {r["id"] for r in p["recipes"]} == {"1", "2"}
+    assert client.post("/api/recipes/1/remove", json={}).json() == {"ok": True}
+    assert "1" not in {r["id"] for r in client.get("/api/recipes").json()}
+    assert [r["id"] for r in client.get("/api/recipes?removed=1").json()] == ["1"]
+    assert "1" not in {r["id"] for r in client.post("/api/plans", json={"k": 2}).json()["recipes"]}
+    assert {r["id"] for r in client.get(f"/api/plans/{p['id']}").json()["recipes"]} == {"1", "2"}  # old plan intact
+    client.post("/api/recipes/1/remove", json={"removed": False})
+    assert "1" in {r["id"] for r in client.get("/api/recipes").json()}
+    assert client.post("/api/recipes/nope/remove", json={}).status_code == 404
+
+
+def test_sync_hides_recipes_unsaved_on_nyt(client, conn, monkeypatch):
+    from mealagent.sources import nyt, web_recipe
+
+    class Srv:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    box = {"items": [{"id": "1"}, {"id": "2"}, {"id": "3"}], "complete": True}
+    monkeypatch.setattr(nyt, "server", lambda: Srv())
+    monkeypatch.setattr(nyt, "list_all_saved", lambda s, pages: (box["items"], box["complete"]))
+    from mealagent import normalize
+    monkeypatch.setattr(normalize, "_parse_with_llm",
+                        lambda lines: [normalize.parse_line_fallback(l) for l in lines])
+    monkeypatch.setattr(nyt, "get", lambda s, rid: {
+        "id": rid, "title": f"Recipe {rid}", "url": f"https://nyt/{rid}", "tags": [],
+        "ingredient_lines": ["1 bunch cilantro"], "author": "A. Cook", "rating": 4.5, "rating_count": 10})
+    monkeypatch.setattr(web_recipe, "page_image", lambda url, use_browser=False: f"https://img/{url[-1]}.jpg")
+    client.post("/api/recipes/3/remove", json={})                   # removed here: stays removed
+
+    service.sync_nyt(conn)                                          # 4 isn't saved on NYT any more
+    lib = {r["id"]: r for r in client.get("/api/recipes").json()}
+    assert set(lib) == {"1", "2"}
+    assert lib["1"]["image"] == "https://img/1.jpg" and lib["1"]["author"] == "A. Cook"
+    assert lib["1"]["site_rating"] == 4.5
+
+    box["items"].append({"id": "4"})                                # saved again on NYT
+    service.sync_nyt(conn)
+    assert set(r["id"] for r in client.get("/api/recipes").json()) == {"1", "2", "4"}
+
+    box["items"], box["complete"] = [{"id": "1"}], False            # a partial list hides nothing
+    service.sync_nyt(conn)
+    assert set(r["id"] for r in client.get("/api/recipes").json()) == {"1", "2", "4"}
+
+
+def test_heb_links(client, monkeypatch):
+    from mealagent.sources import heb
+    assert heb.product_url("325168", "Fresh Garlic") == "https://www.heb.com/product-detail/fresh-garlic/325168"
+    assert heb.product_url("1", None).endswith("/product/1")
+    p = client.post("/api/plans", json={"k": 2}).json()
+    cilantro = next(l for l in p["lines"] if l["item"] == "cilantro")
+    assert cilantro["product_url"] == "https://www.heb.com/product-detail/h-e-b-cilantro/42"
+
+
+
+def _order(client, conn, monkeypatch, plan_id):
+    from mealagent.sources import heb
+
+    class Srv:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    monkeypatch.setattr(heb, "server", lambda: Srv())
+    monkeypatch.setattr(heb, "cart_add_many", lambda s, items: {
+        "added": [i["product_id"] for i in items], "failed": []})
+    return client.post(f"/api/plans/{plan_id}/cart", json={"confirm": True}).json()
+
+
+def test_plans_are_drafts_until_ordered(client, conn, monkeypatch):
+    first = client.post("/api/plans", json={"k": 2}).json()
+    assert first["status"] == "draft"
+    second = client.post("/api/plans", json={"k": 2, "include": ["1", "3"]}).json()
+    assert conn.execute("SELECT COUNT(*) FROM plan").fetchone()[0] == 1          # the draft was replaced
+    assert client.get(f"/api/plans/{first['id']}").status_code == 404
+    assert client.get("/api/plans/history").json() == []
+
+    assert _order(client, conn, monkeypatch, second["id"])["added"] == 1
+    hist = client.get("/api/plans/history").json()
+    assert [h["id"] for h in hist] == [second["id"]] and hist[0]["cost"] == 0.6
+    assert {r["title"] for r in hist[0]["recipes"]} == {r["title"] for r in second["recipes"]}
+    assert client.get(f"/api/plans/{second['id']}").json()["status"] == "ordered"
+
+    # A new draft doesn't touch the ordered plan, and is what the page shows.
+    third = client.post("/api/plans", json={"k": 2}).json()
+    assert client.get("/api/plans/latest").json()["id"] == third["id"]
+    assert [h["id"] for h in client.get("/api/plans/history").json()] == [second["id"]]
+
+
+def test_cooked_dates_come_from_ordered_plans(client, conn, monkeypatch):
+    from mealagent import learn
+    p = client.post("/api/plans", json={"k": 2, "include": ["1", "2"]}).json()
+    before = learn.recipe_preferences(conn)
+    assert learn.last_cooked(conn) == {}                                         # a draft isn't cooking
+    _order(client, conn, monkeypatch, p["id"])
+    assert set(learn.last_cooked(conn)) == {"1", "2"}
+    after = learn.recipe_preferences(conn)
+    assert after["1"] < before["1"] and after["3"] == before["3"]               # rest for 3 weeks
+    tacos = next(r for r in client.get("/api/recipes").json() if r["id"] == "1")
+    assert tacos["last_cooked"]
+
+
+def test_add_a_pasted_recipe(client, conn, monkeypatch):
+    from mealagent import normalize
+    monkeypatch.setattr(normalize, "_parse_with_llm",
+                        lambda lines: [normalize.parse_line_fallback(l) for l in lines])
+    r = client.post("/api/recipes/read-text", json={
+        "text": "Lentil Soup\nTotal time: 40 minutes\nIngredients\n- 1 onion\n- 2 cups red lentils\nSteps\nCook."}).json()
+    assert r == {"title": "Lentil Soup", "ingredients": ["1 onion", "2 cups red lentils"],
+                 "minutes": 40, "servings": None}
+    assert client.post("/api/recipes/read-text", json={"text": ""}).status_code == 400
+
+    job = _wait(client, client.post("/api/recipes/import-text", json={
+        "title": "Lentil Soup", "minutes": 40, "ingredients": ["1 onion", "2 cups red lentils", "1 lemon", ""]}).json())
+    assert job["error"] is None and job["items"][0]["detail"] == "3 ingredients"
+    soup = next(x for x in client.get("/api/recipes").json() if x["title"] == "Lentil Soup")
+    assert soup["minutes"] == 40 and soup["ingredients"] == 3 and soup["source"] == "web"
+    assert client.post("/api/recipes/import-text", json={"title": "X", "ingredients": [" "]}).status_code == 400
+    assert client.post("/api/recipes/import-text", json={"title": "X", "ingredients": "1 egg"}).status_code == 400
+
+
+def test_clear_history(client, conn, monkeypatch):
+    p = client.post("/api/plans", json={"k": 2, "include": ["1", "2"]}).json()
+    _order(client, conn, monkeypatch, p["id"])
+    client.post("/api/recipes/1/rate", json={"rating": 4})
+    draft = client.post("/api/plans", json={"k": 2}).json()
+    assert len(client.get("/api/plans/history").json()) == 1
+
+    assert client.post("/api/plans/history/clear", json={}).status_code == 400   # must confirm
+    assert client.post("/api/plans/history/clear", json={"confirm": True}).json() == {"removed": 1}
+    assert client.get("/api/plans/history").json() == []
+    assert client.get("/api/plans/latest").json()["id"] == draft["id"]          # the draft stays
+    assert conn.execute("SELECT COUNT(*) FROM cart_event").fetchone()[0] == 0
+    tacos = next(r for r in client.get("/api/recipes").json() if r["id"] == "1")
+    assert tacos["last_cooked"] is None and tacos["rating"] == 4                # ratings kept by default
+
+    client.post("/api/plans/history/clear", json={"confirm": True, "ratings": True})
+    assert conn.execute("SELECT COUNT(*) FROM rating").fetchone()[0] == 0

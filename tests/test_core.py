@@ -67,7 +67,7 @@ def test_learning_loop():
     for r in ({"id": "x", "title": "X", "tags": ["thai"]}, {"id": "y", "title": "Y", "tags": ["thai"]},
               {"id": "z", "title": "Z", "tags": ["french"]}):
         db.upsert_recipe(conn, r)
-    learn.log_cooked(conn, "x", None, cooked=False, rating=5, again=True)
+    learn.rate(conn, "x", 5, again=True)
     prefs = learn.recipe_preferences(conn)
     assert prefs["x"] > prefs["y"] > prefs["z"]          # tag affinity carries over to y
 
@@ -116,7 +116,7 @@ def test_sync_skips_fully_parsed_recipes(monkeypatch):
             pass
 
     monkeypatch.setattr(nyt, "server", lambda: Srv())
-    monkeypatch.setattr(nyt, "list_saved", lambda s, pages: [{"id": "1"}, {"id": "2"}])
+    monkeypatch.setattr(nyt, "list_all_saved", lambda s, pages: ([{"id": "1"}, {"id": "2"}], True))
 
     def get(s, rid):
         fetched.append(rid)

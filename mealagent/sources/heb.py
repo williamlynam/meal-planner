@@ -108,6 +108,12 @@ SIZE_RE = re.compile(r"(\d+/\d+|\d*\.?\d+)\s*(fl\.? oz|oz|lbs?|kg|g|ml|l|gal|qt|
 UNIT_ALIASES = {"bundle": "bunch", "gal": "gallon", "qt": "quart", "pt": "pint", "lbs": "lb", "fl. oz": "fl oz", "ct": "ea", "count": "ea", "each": "ea"}
 
 
+def product_url(product_id: str, name: str | None = None) -> str:
+    """The product's page on heb.com (any name slug works; the id picks the product)."""
+    slug = re.sub(r"[^a-z0-9]+", "-", (name or "product").lower()).strip("-") or "product"
+    return f"https://www.heb.com/product-detail/{slug}/{product_id}"
+
+
 def _size_from(p: dict) -> tuple[float, str] | None:
     """Read one package's size from the product's size field or name, if either says."""
     for text in (p.get("size"), p.get("name")):
