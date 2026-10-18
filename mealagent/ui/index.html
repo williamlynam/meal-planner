@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meal Planner</title>
+<style>
+  :root {
+    --bg: #f7f6f2; --surface: #ffffff; --surface-2: #f0eee8; --text: #1d1c1a; --muted: #6b6860;
+    --line: #e2dfd6; --accent: #b4321f; --accent-text: #ffffff; --accent-soft: #f6e4df;
+    --good: #2f6b3a; --good-soft: #e3efe4; --warn: #8a5a00; --warn-soft: #f8edd5;
+    --shadow: 0 1px 2px rgba(0,0,0,.05), 0 2px 8px rgba(0,0,0,.04);
+    --radius: 10px;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #161513; --surface: #1f1e1b; --surface-2: #2a2925; --text: #ece9e2; --muted: #a19d93;
+      --line: #36342f; --accent: #e3634c; --accent-text: #1a0b07; --accent-soft: #3a211b;
+      --good: #8fc79a; --good-soft: #1f3324; --warn: #e2b25a; --warn-soft: #3a2f17;
+      --shadow: none; color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #161513; --surface: #1f1e1b; --surface-2: #2a2925; --text: #ece9e2; --muted: #a19d93;
+    --line: #36342f; --accent: #e3634c; --accent-text: #1a0b07; --accent-soft: #3a211b;
+    --good: #8fc79a; --good-soft: #1f3324; --warn: #e2b25a; --warn-soft: #3a2f17;
+    --shadow: none; color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; }
+  button, select, input { font: inherit; color: inherit; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 16px 64px; }
+
+  header { display: flex; align-items: center; gap: 24px; padding: 18px 0 14px; flex-wrap: wrap; }
+  header h1 { font-size: 19px; margin: 0; letter-spacing: -.01em; }
+  nav { display: flex; gap: 4px; }
+  nav button { background: none; border: 0; padding: 7px 12px; border-radius: 8px; cursor: pointer;
+               color: var(--muted); font-weight: 500; }
+  nav button[aria-selected="true"] { background: var(--surface-2); color: var(--text); }
+
+  .toolbar { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; margin: 6px 0 18px; }
+  .field { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+  select, input[type="search"] { background: var(--surface); border: 1px solid var(--line);
+         border-radius: 8px; padding: 7px 10px; min-height: 36px; }
+  .btn { border: 1px solid var(--line); background: var(--surface); border-radius: 8px;
+         padding: 7px 14px; min-height: 36px; cursor: pointer; font-weight: 500; }
+  .btn:hover { background: var(--surface-2); }
+  .btn.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  .btn.primary:hover { filter: brightness(1.06); }
+  .btn.small { padding: 4px 10px; min-height: 30px; font-size: 13px; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .spacer { flex: 1; }
+
+  .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 18px; }
+  .stat { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+          padding: 10px 14px; box-shadow: var(--shadow); }
+  .stat .label { font-size: 12px; color: var(--muted); }
+  .stat .value { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .stat.alert .value { color: var(--warn); }
+
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; margin-bottom: 26px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+          padding: 14px; display: flex; flex-direction: column; gap: 8px; box-shadow: var(--shadow); }
+  .card.locked { border-color: var(--accent); }
+  .card h3 { font-size: 15px; margin: 0; line-height: 1.3; }
+  .card h3 a { text-decoration: none; }
+  .card h3 a:hover { text-decoration: underline; }
+  .meta { color: var(--muted); font-size: 13px; }
+  .card .actions { display: flex; gap: 6px; margin-top: auto; flex-wrap: wrap; }
+
+  h2 { font-size: 15px; margin: 0 0 10px; display: flex; align-items: center; gap: 10px; }
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+           box-shadow: var(--shadow); overflow: hidden; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; color: var(--muted); font-weight: 500; background: var(--surface-2); }
+  tr:last-child td { border-bottom: 0; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .shared { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 99px;
+            background: var(--good-soft); color: var(--good); margin-left: 6px; vertical-align: 1px; }
+  .missing { color: var(--warn); }
+  .note { color: var(--muted); font-size: 12px; }
+  .list-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 14px 0 0; }
+
+  .banner { border-radius: var(--radius); padding: 10px 14px; margin-bottom: 14px; font-size: 14px; }
+  .banner.warn { background: var(--warn-soft); color: var(--warn); }
+  .banner.good { background: var(--good-soft); color: var(--good); }
+  .banner.info { background: var(--surface-2); }
+  .progress { height: 6px; background: var(--surface-2); border-radius: 99px; overflow: hidden; margin: 8px 0; }
+  .progress > div { height: 100%; background: var(--accent); width: 0; transition: width .3s; }
+  .log { max-height: 180px; overflow: auto; font-size: 13px; margin: 0; padding: 0; list-style: none; }
+  .log li { padding: 2px 0; }
+
+  .stars { display: inline-flex; gap: 1px; }
+  .stars button { background: none; border: 0; padding: 0 1px; cursor: pointer; font-size: 17px;
+                  color: var(--line); line-height: 1; }
+  .stars button.on { color: var(--accent); }
+  .empty { text-align: center; color: var(--muted); padding: 48px 16px; }
+
+  dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--text);
+           padding: 0; width: min(560px, calc(100vw - 32px)); box-shadow: 0 10px 40px rgba(0,0,0,.25); }
+  dialog::backdrop { background: rgba(0,0,0,.35); }
+  dialog .body { padding: 18px 18px 6px; max-height: 60vh; overflow: auto; }
+  dialog .foot { display: flex; gap: 8px; justify-content: flex-end; padding: 12px 18px 16px; }
+  dialog h3 { margin: 0 0 10px; font-size: 17px; }
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--text);
+           color: var(--bg); padding: 9px 16px; border-radius: 8px; font-size: 14px; opacity: 0;
+           transition: opacity .2s; pointer-events: none; max-width: calc(100vw - 32px); }
+  .toast.show { opacity: 1; }
+  [hidden] { display: none !important; }
+
+  @media (max-width: 640px) {
+    .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .hide-sm { display: none; }
+    th, td { padding: 8px 10px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Meal planner</h1>
+    <nav role="tablist">
+      <button role="tab" aria-selected="true" data-tab="week">This week</button>
+      <button role="tab" aria-selected="false" data-tab="recipes">Recipes</button>
+    </nav>
+  </header>
+
+  <!-- This week -->
+  <section id="tab-week">
+    <div class="toolbar">
+      <label class="field">Recipes
+        <select id="k"><option>2</option><option>3</option><option selected>4</option><option>5</option><option>6</option><option>7</option></select>
+      </label>
+      <label class="field">Max time
+        <select id="max-min"><option value="">Any</option><option value="30">30 min</option><option value="45">45 min</option><option value="60">1 hour</option></select>
+      </label>
+      <button class="btn primary" id="new-plan">New plan</button>
+      <span class="spacer"></span>
+      <span class="meta" id="plan-label"></span>
+    </div>
+
+    <div id="banner"></div>
+    <div id="week-empty" class="empty" hidden>No plan yet. Choose how many recipes and press <b>New plan</b>.</div>
+
+    <div id="week" hidden>
+      <div class="stats">
+        <div class="stat"><div class="label">Estimated cost</div><div class="value" id="s-cost"></div></div>
+        <div class="stat"><div class="label">Items to buy</div><div class="value" id="s-items"></div></div>
+        <div class="stat"><div class="label">Wasted packages</div><div class="value" id="s-waste"></div></div>
+        <div class="stat" id="s-unmatched-box"><div class="label">Without a product</div><div class="value" id="s-unmatched"></div></div>
+      </div>
+      <div class="cards" id="cards"></div>
+
+      <h2>Shopping list</h2>
+      <div class="panel">
+        <table>
+          <thead><tr><th>Item</th><th class="hide-sm">Need</th><th class="num">Buy</th><th>HEB product</th><th class="num">$</th></tr></thead>
+          <tbody id="lines"></tbody>
+        </table>
+      </div>
+
+      <div id="match-box" class="banner info" hidden>
+        <div id="match-title">Finding HEB products…</div>
+        <div class="progress"><div id="match-bar"></div></div>
+        <ul class="log" id="match-log"></ul>
+      </div>
+
+      <div class="list-actions">
+        <button class="btn" id="match">Find HEB products</button>
+        <button class="btn primary" id="cart">Add to HEB cart…</button>
+        <button class="btn" id="review" hidden>Check my HEB cart</button>
+        <span class="meta">Nothing goes to HEB until you confirm.</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Recipes -->
+  <section id="tab-recipes" hidden>
+    <div class="toolbar">
+      <label class="field" style="flex:1; min-width: 200px">Search
+        <input type="search" id="q" placeholder="Title or tag">
+      </label>
+      <label class="field">Sort
+        <select id="sort">
+          <option value="title">Title</option><option value="preference">Most liked</option>
+          <option value="minutes">Quickest</option><option value="last_cooked">Last cooked</option>
+        </select>
+      </label>
+    </div>
+    <div class="panel">
+      <table>
+        <thead><tr><th>Recipe</th><th class="num hide-sm">Time</th><th class="hide-sm">Last cooked</th><th>Rating</th><th></th></tr></thead>
+        <tbody id="recipe-rows"></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<dialog id="cart-dialog">
+  <div class="body">
+    <h3>Add these to your HEB cart?</h3>
+    <div class="panel">
+      <table><thead><tr><th class="num">Qty</th><th>Product</th><th class="num">$</th></tr></thead><tbody id="cart-rows"></tbody></table>
+    </div>
+    <p class="note" id="cart-skipped"></p>
+  </div>
+  <div class="foot">
+    <button class="btn" data-close>Cancel</button>
+    <button class="btn primary" id="cart-confirm">Add to cart</button>
+  </div>
+</dialog>
+
+<dialog id="cooked-dialog">
+  <div class="body">
+    <h3 id="cooked-title">How was it?</h3>
+    <p class="meta">Ratings shape future plans.</p>
+    <div class="stars" id="cooked-stars"></div>
+    <p><label><input type="checkbox" id="cooked-again"> Make it again</label></p>
+  </div>
+  <div class="foot">
+    <button class="btn" data-close>Cancel</button>
+    <button class="btn primary" id="cooked-save">Save</button>
+  </div>
+</dialog>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const money = (v) => v == null ? "" : "$" + Number(v).toFixed(2);
+
+let plan = null;
+const locked = new Set();     // recipe ids kept when swapping or making a new plan
+const swappedOut = new Set(); // recipe ids not to suggest again this session
+
+async function api(path, body) {
+  const opts = body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)};
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error((data && data.error) || res.statusText);
+  return data;
+}
+
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove("show"), 2600);
+}
+
+function banner(kind, html) { $("#banner").innerHTML = html ? `<div class="banner ${kind}">${html}</div>` : ""; }
+
+function busy(btn, on, label) {
+  if (on) { btn.dataset.label = btn.textContent; btn.textContent = label; btn.disabled = true; }
+  else { btn.textContent = btn.dataset.label || btn.textContent; btn.disabled = false; }
+}
+
+// ---- This week ----
+function renderPlan() {
+  $("#week-empty").hidden = !!plan;
+  $("#week").hidden = !plan;
+  if (!plan) { $("#plan-label").textContent = ""; return; }
+  $("#plan-label").textContent = `Plan #${plan.id} · ${plan.status}`;
+  const buying = plan.lines.filter((l) => l.buy);
+  $("#s-cost").textContent = money(plan.cost);
+  $("#s-items").textContent = buying.length;
+  $("#s-waste").textContent = plan.waste.toFixed(1);
+  $("#s-unmatched").textContent = plan.unmatched;
+  $("#s-unmatched-box").classList.toggle("alert", plan.unmatched > 0);
+  $("#match").textContent = plan.unmatched ? `Find HEB products (${plan.unmatched})` : "Find HEB products";
+  $("#match").disabled = !plan.unmatched;
+  $("#review").hidden = plan.status !== "carted";
+
+  $("#cards").innerHTML = plan.recipes.map((r) => `
+    <article class="card ${locked.has(r.id) ? "locked" : ""}">
+      <h3>${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>` : esc(r.title)}</h3>
+      <div class="meta">${r.minutes ? r.minutes + " min" : ""}${r.tags.length ? " · " + esc(r.tags.slice(0, 3).join(", ")) : ""}</div>
+      <div class="actions">
+        <button class="btn small" data-lock="${esc(r.id)}" aria-pressed="${locked.has(r.id)}">${locked.has(r.id) ? "Kept" : "Keep"}</button>
+        <button class="btn small" data-swap="${esc(r.id)}">Swap</button>
+        <button class="btn small" data-cooked="${esc(r.id)}" data-title="${esc(r.title)}">Cooked it</button>
+      </div>
+    </article>`).join("");
+
+  $("#lines").innerHTML = buying.map((l) => `
+    <tr>
+      <td>${esc(l.item)}${l.used_by.length > 1 ? `<span class="shared">${l.used_by.length} recipes</span>` : ""}
+        <div class="note">${esc(l.used_by.join(", "))}</div></td>
+      <td class="hide-sm">${esc(l.need)}${l.leftover ? `<div class="note">${esc(l.leftover)} left over</div>` : ""}</td>
+      <td class="num">${l.buy}</td>
+      <td>${l.product ? esc(l.product) : `<span class="missing">No product yet</span>`}</td>
+      <td class="num">${l.cost ? money(l.cost) : ""}</td>
+    </tr>`).join("");
+}
+
+async function newPlan(extra = {}) {
+  const btn = $("#new-plan"); busy(btn, true, "Planning…");
+  try {
+    plan = await api("/api/plans", {
+      k: Number($("#k").value), max_minutes: Number($("#max-min").value) || null,
+      include: [...locked], exclude: [...swappedOut], ...extra});
+    banner("", ""); renderPlan();
+  } catch (e) { banner("warn", esc(e.message)); }
+  finally { busy(btn, false); }
+}
+
+$("#new-plan").onclick = () => newPlan();
+
+$("#cards").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button"); if (!b) return;
+  if (b.dataset.lock) {
+    const id = b.dataset.lock; locked.has(id) ? locked.delete(id) : locked.add(id); renderPlan();
+  } else if (b.dataset.swap) {
+    const id = b.dataset.swap; swappedOut.add(id); locked.delete(id);
+    // Keep the rest of this week, replace only this one.
+    const keep = plan.recipes.map((r) => r.id).filter((r) => r !== id);
+    $("#k").value = plan.recipes.length;
+    newPlan({include: keep});
+  } else if (b.dataset.cooked) {
+    openCooked(b.dataset.cooked, b.dataset.title, plan.id);
+  }
+});
+
+$("#match").onclick = async () => {
+  const btn = $("#match"); busy(btn, true, "Searching…");
+  const box = $("#match-box"), log = $("#match-log");
+  box.hidden = false; log.innerHTML = ""; $("#match-bar").style.width = "0";
+  $("#match-title").textContent = "Finding HEB products…";
+  try {
+    let job = await api(`/api/plans/${plan.id}/match`, {});
+    while (!job.done) {
+      await new Promise((r) => setTimeout(r, 1500));
+      job = await api(`/api/jobs/${job.id}`);
+      const n = job.items.length, total = job.total || 0;
+      $("#match-title").textContent = total ? `Finding HEB products… ${n} of ${total}` : "Starting…";
+      $("#match-bar").style.width = total ? `${(100 * n / total).toFixed(0)}%` : "0";
+      log.innerHTML = job.items.map((i) => `<li>${i.product
+        ? `✓ ${esc(i.item)} → ${esc(i.product)} ${money(i.price)}`
+        : `<span class="missing">? ${esc(i.item)}: ${esc(i.error || "no matching product")}</span>`}</li>`).join("");
+      log.scrollTop = log.scrollHeight;
+    }
+    if (job.error) { $("#match-title").innerHTML = `<span class="missing">${esc(job.error)}</span>`; }
+    else { $("#match-title").textContent = `Done: ${job.items.filter((i) => i.product).length} of ${job.total} found.`; }
+    plan = await api(`/api/plans/${plan.id}`); renderPlan();
+  } catch (e) { $("#match-title").innerHTML = `<span class="missing">${esc(e.message)}</span>`; }
+  finally { busy(btn, false); renderPlan(); }
+};
+
+$("#cart").onclick = async () => {
+  try {
+    const c = await api(`/api/plans/${plan.id}/cart`);
+    if (!c.adds.length) { toast("Nothing to add yet: find HEB products first."); return; }
+    $("#cart-rows").innerHTML = c.adds.map((a) => `<tr><td class="num">${a.qty}</td><td>${esc(a.product)}</td><td class="num">${money(a.price * a.qty)}</td></tr>`).join("");
+    $("#cart-skipped").textContent = c.skipped.length ? `Not added (no product yet): ${c.skipped.join(", ")}` : "";
+    $("#cart-confirm").textContent = `Add ${c.adds.length} items to cart`;
+    $("#cart-dialog").showModal();
+  } catch (e) { banner("warn", esc(e.message)); }
+};
+
+$("#cart-confirm").onclick = async () => {
+  const btn = $("#cart-confirm"); busy(btn, true, "Adding…");
+  try {
+    const r = await api(`/api/plans/${plan.id}/cart`, {confirm: true});
+    $("#cart-dialog").close();
+    banner("good", `Added ${r.added} items to your HEB cart. Edit it on <a href="https://www.heb.com/cart" target="_blank" rel="noopener">heb.com</a>, then press <b>Check my HEB cart</b> so the planner learns from your changes.`);
+    plan = await api(`/api/plans/${plan.id}`); renderPlan();
+  } catch (e) { $("#cart-dialog").close(); banner("warn", esc(e.message)); }
+  finally { busy(btn, false); }
+};
+
+$("#review").onclick = async () => {
+  const btn = $("#review"); busy(btn, true, "Checking…");
+  try {
+    const out = await api(`/api/plans/${plan.id}/review`, {});
+    const kept = out.filter((o) => o.action === "kept").length;
+    banner("info", `Kept ${kept} of ${out.length}. Removed: ${esc(out.filter((o) => o.action === "removed").map((o) => o.item).join(", ") || "none")}.`);
+  } catch (e) { banner("warn", esc(e.message)); }
+  finally { busy(btn, false); }
+};
+
+// ---- Cooked / rating ----
+let cookedFor = null, cookedRating = 0;
+function drawStars(el, value) {
+  el.innerHTML = [1, 2, 3, 4, 5].map((n) => `<button type="button" class="${n <= value ? "on" : ""}" data-n="${n}" aria-label="${n} stars">★</button>`).join("");
+}
+function openCooked(id, title, planId) {
+  cookedFor = {id, planId}; cookedRating = 0;
+  $("#cooked-title").textContent = `How was ${title}?`;
+  $("#cooked-again").checked = false;
+  drawStars($("#cooked-stars"), 0);
+  $("#cooked-dialog").showModal();
+}
+$("#cooked-stars").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button"); if (!b) return;
+  cookedRating = Number(b.dataset.n); drawStars($("#cooked-stars"), cookedRating);
+});
+$("#cooked-save").onclick = async () => {
+  try {
+    await api(`/api/recipes/${encodeURIComponent(cookedFor.id)}/cooked`, {
+      rating: cookedRating || null, again: $("#cooked-again").checked, plan_id: cookedFor.planId || null});
+    $("#cooked-dialog").close(); toast("Saved"); if (!$("#tab-recipes").hidden) loadRecipes();
+  } catch (e) { toast(e.message); }
+};
+document.querySelectorAll("dialog [data-close]").forEach((b) => b.onclick = () => b.closest("dialog").close());
+
+// ---- Recipes ----
+let recipes = [];
+async function loadRecipes() { recipes = await api("/api/recipes"); renderRecipes(); }
+function renderRecipes() {
+  const q = $("#q").value.trim().toLowerCase(), sort = $("#sort").value;
+  const rows = recipes.filter((r) => !q || r.title.toLowerCase().includes(q) || r.tags.some((t) => t.toLowerCase().includes(q)));
+  const by = {
+    title: (a, b) => a.title.localeCompare(b.title),
+    preference: (a, b) => b.preference - a.preference,
+    minutes: (a, b) => (a.minutes ?? 1e9) - (b.minutes ?? 1e9),
+    last_cooked: (a, b) => (b.last_cooked || "").localeCompare(a.last_cooked || ""),
+  }[sort];
+  rows.sort(by);
+  $("#recipe-rows").innerHTML = rows.length ? rows.map((r) => `
+    <tr>
+      <td>${r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>` : esc(r.title)}
+        <div class="note">${r.ingredients} ingredients${r.tags.length ? " · " + esc(r.tags.slice(0, 3).join(", ")) : ""}</div></td>
+      <td class="num hide-sm">${r.minutes ? r.minutes + " min" : ""}</td>
+      <td class="hide-sm">${r.last_cooked ? esc(r.last_cooked.slice(0, 10)) : ""}</td>
+      <td><span class="stars">${[1,2,3,4,5].map((n) => `<button type="button" class="${n <= (r.rating || 0) ? "on" : ""}" aria-hidden="true" tabindex="-1">★</button>`).join("")}</span></td>
+      <td class="num">
+        <button class="btn small" data-plan="${esc(r.id)}">${locked.has(r.id) ? "In next plan" : "Plan it"}</button>
+        <button class="btn small" data-cooked="${esc(r.id)}" data-title="${esc(r.title)}">Cooked</button>
+      </td>
+    </tr>`).join("") : `<tr><td colspan="5" class="empty">No recipes match.</td></tr>`;
+}
+$("#q").oninput = renderRecipes;
+$("#sort").onchange = renderRecipes;
+$("#recipe-rows").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button[data-plan], button[data-cooked]"); if (!b) return;
+  if (b.dataset.plan) {
+    const id = b.dataset.plan; locked.has(id) ? locked.delete(id) : locked.add(id); swappedOut.delete(id);
+    renderRecipes(); toast(locked.has(id) ? "It'll be in your next plan" : "Removed from next plan");
+  } else openCooked(b.dataset.cooked, b.dataset.title, null);
+});
+
+// ---- Tabs ----
+document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach((x) => x.setAttribute("aria-selected", x === b));
+  $("#tab-week").hidden = b.dataset.tab !== "week";
+  $("#tab-recipes").hidden = b.dataset.tab !== "recipes";
+  if (b.dataset.tab === "recipes") loadRecipes(); else renderPlan();
+});
+
+api("/api/plans/latest").then((p) => { plan = p; renderPlan(); })
+  .catch((e) => banner("warn", esc(e.message)));
+</script>
+</body>
+</html>

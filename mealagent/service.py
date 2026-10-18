@@ -1,0 +1,171 @@
+"""What the commands and the local UI share: making plans, matching HEB
+products, and filling the cart. Nothing here prints; callers decide how to show it.
+"""
+from __future__ import annotations
+
+from typing import Callable
+
+from . import catalog, learn, units
+from .optimizer import LineItem, Plan, Weights, plan as run_plan, shopping_list
+
+
+class NotFound(LookupError):
+    pass
+
+
+def make_plan(conn, k: int = 4, pool: int = 30, max_minutes: int | None = None,
+              include: list[str] = (), exclude: list[str] = (),
+              weights: Weights | None = None) -> tuple[int, Plan]:
+    """Pick k recipes, save the plan as proposed, and return (plan id, plan).
+    `include` recipes are always in it; `exclude` recipes never are."""
+    prefs = learn.recipe_preferences(conn)
+    every = catalog.load_recipes(conn)
+    forced = [r for r in every if r.id in set(include)]
+    fitting = {r.id for r in catalog.load_recipes(conn, max_minutes)}
+    others = sorted((r for r in every if r.id in fitting and r not in forced
+                     and r.id not in set(exclude)),
+                    key=lambda r: prefs.get(r.id, 0), reverse=True)
+    p = run_plan(forced + others[:pool], k, prefs, catalog.load_packages(conn),
+                 catalog.load_pantry(conn), catalog.load_staples(conn), weights or Weights(),
+                 [r.id for r in forced])
+    cur = conn.execute("INSERT INTO plan (score) VALUES (?)", (p.score,))
+    conn.executemany("INSERT INTO plan_recipe VALUES (?,?)",
+                     [(cur.lastrowid, r.id) for r in p.recipes])
+    conn.commit()
+    return cur.lastrowid, p
+
+
+def load_plan(conn, plan_id: int) -> Plan:
+    """A saved plan, priced with today's products and pantry."""
+    ids = [r[0] for r in conn.execute("SELECT recipe_id FROM plan_recipe WHERE plan_id=?", (plan_id,))]
+    if not ids:
+        raise NotFound(f"no plan #{plan_id}")
+    recipes = [r for r in catalog.load_recipes(conn) if r.id in ids]
+    return run_plan(recipes, len(recipes), {}, catalog.load_packages(conn),
+                    catalog.load_pantry(conn), catalog.load_staples(conn))
+
+
+def latest_plan_id(conn) -> int | None:
+    row = conn.execute("SELECT MAX(id) FROM plan").fetchone()
+    return row[0]
+
+
+def lines_to_match(conn, plan_id: int | None = None) -> dict[str, LineItem]:
+    """Ingredients without a saved product, one line per item, for one plan or
+    (plan_id None) every recipe. For every recipe, each product is sized for one
+    recipe's need, not all recipes' combined need, or the model would pick the
+    biggest package."""
+    if plan_id is None:
+        packages, pantry, staples = (catalog.load_packages(conn), catalog.load_pantry(conn),
+                                     catalog.load_staples(conn))
+        lines = [l for r in catalog.load_recipes(conn)
+                 for l in shopping_list([r], packages, pantry, staples)]
+    else:
+        lines = load_plan(conn, plan_id).lines
+    known = {r["item"] for r in conn.execute("SELECT item FROM sku_pref")}
+    # One pick per item: "1 onion" and "1/2 cup onion" are two lines but one product.
+    missing: dict[str, LineItem] = {}
+    for l in lines:
+        if l.item not in known and l.packages:
+            missing.setdefault(l.item, l)
+    return missing
+
+
+def match(conn, missing: dict[str, LineItem],
+          on_item: Callable[[str, dict | None, str | None], None] = lambda *a: None) -> None:
+    """Find and save an HEB product for each line. on_item(item, pick, error) is
+    called after each one; pick is None when nothing fits. Raises AuthRequired
+    when HEB needs you signed in, since every other item would fail the same way."""
+    from .sources import heb
+    lines_for = {r["item"]: r["raw"] for r in conn.execute(
+        "SELECT item, raw FROM recipe_ingredient WHERE optional = 0 ORDER BY recipe_id, line_no")}
+    with heb.server() as s:
+        for l in missing.values():
+            try:
+                pick = heb.choose_product(s, l.item, f"{l.need:.0f} {l.base_unit}",
+                                          lines_for.get(l.item, ""))
+            except heb.AuthRequired:
+                raise
+            except Exception as e:                       # one bad item shouldn't stop the rest
+                on_item(l.item, None, str(e))
+                continue
+            if pick:
+                conn.execute(
+                    """INSERT OR REPLACE INTO sku_pref (item, product_id, sku_id, name, pkg_qty,
+                       pkg_unit, price, confidence) VALUES (?,?,?,?,?,?,?,0.5)""",
+                    (l.item, pick["product_id"], pick["sku_id"], pick["name"], pick["pkg_qty"],
+                     units.canon(pick["pkg_unit"]), pick["price"]))
+                conn.commit()
+            on_item(l.item, pick, None)
+
+
+def cart_items(conn, p: Plan) -> tuple[list[tuple[LineItem, dict]], list[LineItem]]:
+    """(lines with a product to add, lines still without one)."""
+    prefs = {r["item"]: dict(r) for r in conn.execute("SELECT * FROM sku_pref")}
+    adds, skipped = [], []
+    for l in p.lines:
+        if not l.packages:
+            continue
+        if l.item in prefs:
+            adds.append((l, prefs[l.item]))
+        else:
+            skipped.append(l)
+    return adds, skipped
+
+
+def add_to_cart(conn, plan_id: int, p: Plan) -> int:
+    """Add the plan's products to your HEB cart. Only call this after you approved
+    the list. Records what was proposed, moves leftovers into the pantry and marks
+    the plan carted. Returns the number of items added."""
+    from .sources import heb
+    adds, _ = cart_items(conn, p)
+    if not adds:
+        return 0
+    with heb.server() as s:
+        heb.cart_add_many(s, [{"product_id": sp["product_id"], "sku_id": sp["sku_id"],
+                               "quantity": l.packages} for l, sp in adds])
+    conn.executemany(
+        "INSERT INTO cart_event (plan_id, item, product_id, qty, action) VALUES (?,?,?,?,'proposed')",
+        [(plan_id, l.item, sp["product_id"], l.packages) for l, sp in adds])
+    for l in p.lines:                                 # leftovers become pantry stock
+        if l.leftover > 0:
+            conn.execute(
+                """INSERT INTO pantry (item, qty, unit, expires_on) VALUES (?,?,?,date('now','+7 days'))
+                   ON CONFLICT(item) DO UPDATE SET qty=excluded.qty, unit=excluded.unit,
+                   expires_on=excluded.expires_on, updated_at=CURRENT_TIMESTAMP""",
+                (l.item, l.leftover, l.base_unit))
+    conn.execute("UPDATE plan SET status='carted' WHERE id=?", (plan_id,))
+    conn.commit()
+    return len(adds)
+
+
+def review_cart(conn, plan_id: int) -> list[tuple[str, str]]:
+    """Compare your HEB cart with what was proposed and learn from it:
+    returns [(item, 'kept' | 'removed')]."""
+    from .sources import heb
+    proposed = conn.execute(
+        "SELECT item, product_id FROM cart_event WHERE plan_id=? AND action='proposed'",
+        (plan_id,)).fetchall()
+    with heb.server() as s:
+        in_cart = {str(c.get("product_id") or c.get("id") or c.get("productId"))
+                   for c in heb.cart_contents(s)}
+    out = []
+    for row in proposed:
+        action = "kept" if row["product_id"] in in_cart else "removed"
+        learn.record_cart_feedback(conn, plan_id, row["item"], row["product_id"], action)
+        out.append((row["item"], action))
+    return out
+
+
+def amount(x: float, base: str) -> str:
+    """A base-unit amount in kitchen units: 454 g -> "1 lb", 15 ml -> "1 tbsp"."""
+    if base == "g":
+        lb = x / units.MASS["lb"]
+        return f"{lb:.3g} lb" if lb >= 1 else f"{x / units.MASS['oz']:.2g} oz"
+    if base == "ml":
+        for unit, limit in (("cup", 59), ("tbsp", 14), ("tsp", 0)):
+            if x >= limit:
+                return f"{x / units.VOLUME[unit]:.2g} {unit}"
+    if base == "ea":
+        return f"{round(x, 2):g}"
+    return f"{round(x, 2):g} {base}"

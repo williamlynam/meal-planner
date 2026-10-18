@@ -50,6 +50,24 @@ Then connect your accounts, once:
 On macOS or Linux the same works with `python3 -m venv .venv`,
 `pip install -e '.[live,dev]'` and `playwright install chromium`.
 
+## In your browser
+
+```powershell
+mealagent ui
+```
+
+opens the planner at http://127.0.0.1:8765. It runs only on your computer.
+
+- **This week** makes a plan. **Keep** a recipe to hold it, **Swap** one to replace
+  just that recipe, and read the shopping list with HEB products and prices.
+  **Find HEB products** fills in anything without a product, showing progress.
+  **Add to HEB cart…** lists exactly what will be added and adds nothing until
+  you confirm. Afterwards, **Check my HEB cart** learns from your edits.
+- **Recipes** is your library. Search it, add a recipe to your next plan, and log
+  that you cooked something, with a rating.
+
+The command line below does the same things.
+
 ## Weekly loop
 
 ```bash
@@ -108,12 +126,13 @@ Tune the weights with `--waste-weight` and `--cost-weight`. Preference comes fro
 | `optimizer.py` | recipe-set selection and shopping list math |
 | `learn.py` | preferences from ratings and tags; SKU confidence; auto-staples |
 | `sources/` | MCP client plus NYT and HEB adapters |
+| `service.py` | making plans, matching products, filling the cart; shared by the commands and the UI |
+| `web.py`, `ui/index.html` | the browser UI (`mealagent ui`) |
 | `cli.py` | the commands above |
 
 ## Next steps
 
 - Recipes from any site: paste a link and save it like an NYT recipe.
-- Desktop UI (local, in your browser) for the library, plans, cart approval and ratings,
-  plus a weekly scheduled `plan`.
+- A weekly scheduled `plan`, and pantry and product pinning in the browser UI.
 - Swap detection in `review`: match new cart items to ingredients automatically.
 - Servings scaling (recipes store `servings`; the optimizer doesn't scale yet).

@@ -9,6 +9,8 @@ dependencies = [
   "typer>=0.12",
   "rich>=13",
   "python-dotenv>=1.0",
+  "starlette>=0.40",             # the local UI (`mealagent ui`)
+  "uvicorn>=0.30",
 ]
 
 [project.optional-dependencies]
@@ -30,4 +32,4 @@ build-backend = "setuptools.build_meta"
 include = ["mealagent*"]
 
 [tool.setuptools.package-data]
-mealagent = ["schema.sql"]
+mealagent = ["schema.sql", "ui/*.html"]
