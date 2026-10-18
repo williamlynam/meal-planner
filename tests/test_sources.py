@@ -128,3 +128,42 @@ def test_heb_session_state(tmp_path, monkeypatch):
     assert hs.load() == state and hs.signed_in(state) and hs._reese84_ok(state)
     stale = {"origins": [{"localStorage": [{"name": "reese84", "value": token(30)}]}]}
     assert not hs._reese84_ok(stale) and not hs.signed_in({"cookies": []})
+
+
+def test_heb_choose_product_survives_bad_model_reply(monkeypatch):
+    products = {"products": [{"sku": "1", "product_id": "10", "name": "H-E-B Black Beans",
+                              "price": 0.98, "size": "15 oz"},
+                             {"sku": "2", "product_id": "20", "name": "Organic Black Beans"}]}
+    s = FakeServer({heb.T_SEARCH: products})
+    from mealagent import llm
+    replies = iter(["", '{"index": 0, "pkg_qty": 1, "pkg_unit": "can"}'])
+    monkeypatch.setattr(llm, "complete", lambda *a, **kw: next(replies))
+    assert heb.choose_product(s, "black beans", "1 can")["pkg_unit"] == "can"   # retried
+
+    calls = []
+    monkeypatch.setattr(llm, "complete", lambda *a, **kw: calls.append(kw) or "sorry")
+    pick = heb.choose_product(s, "black beans", "1 can")
+    assert len(calls) == 2 and calls[0]["json_mode"] is True
+    assert pick["product_id"] == "10" and (pick["pkg_qty"], pick["pkg_unit"]) == (15.0, "oz")
+
+    monkeypatch.setattr(llm, "complete", lambda *a, **kw: '{"index": 7, "pkg_qty": 1, "pkg_unit": "ea"}')
+    assert heb.choose_product(s, "black beans", "1 can")["product_id"] == "10"   # out of range
+
+
+def test_ollama_json_mode(monkeypatch):
+    import httpx
+
+    from mealagent import llm
+    sent = {}
+
+    class Res:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"message": {"content": "", "thinking": '{"a": 1}'}}
+
+    monkeypatch.setattr(llm, "PROVIDER", "ollama")
+    monkeypatch.setattr(httpx, "post", lambda url, json, timeout: sent.update(body=json) or Res())
+    assert llm.complete("s", "u", json_mode=True) == '{"a": 1}'
+    assert sent["body"]["format"] == "json"

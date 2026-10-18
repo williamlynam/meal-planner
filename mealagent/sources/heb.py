@@ -82,22 +82,61 @@ def search(srv: MCPServer, query: str, limit: int = 8) -> list[dict]:
     return _products(srv.call(T_SEARCH, **args))[:limit]
 
 
+SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(fl\.? oz|oz|lbs?|kg|g|ml|l|ct|count|each|ea|bunch|can|head)\b", re.I)
+UNIT_ALIASES = {"lbs": "lb", "fl. oz": "fl oz", "ct": "ea", "count": "ea", "each": "ea"}
+
+
+def _size_from(p: dict) -> tuple[float, str]:
+    """Read one package's size from the product's size field or name; 1 ea if neither says."""
+    for text in (p.get("size"), p.get("name")):
+        m = SIZE_RE.search(str(text or ""))
+        if m:
+            unit = m.group(2).lower()
+            return float(m.group(1)), UNIT_ALIASES.get(unit, unit)
+    return 1.0, "ea"
+
+
+def _parse_pick(text: str, n: int) -> dict | None:
+    """The model's {"index", "pkg_qty", "pkg_unit"} reply, or None if it's unusable."""
+    try:
+        pick = json.loads(text[text.find("{"): text.rfind("}") + 1])
+        i = int(pick["index"])
+        qty = float(pick["pkg_qty"])
+        if not (0 <= i < n and qty > 0 and pick.get("pkg_unit")):
+            return None
+        return {**pick, "index": i, "pkg_qty": qty}
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
 def choose_product(srv: MCPServer, item: str, need_desc: str) -> dict | None:
-    """Search HEB and have the model pick a product and read its package size."""
+    """Search HEB and have the model pick a product and read its package size.
+
+    If the model's reply can't be read (small local models sometimes return
+    nothing), it asks once more, then takes the first search result and reads
+    its size from the product's size field."""
     products = search(srv, item)
     if not products:
         return None
     slim = [{k: p.get(k) for k in ("name", "brand", "size", "unit", "price", "description")
              if p.get(k) is not None} for p in products]
-    text = llm.complete(PICK_SYSTEM, json.dumps(
-        {"ingredient": item, "needed": need_desc, "products": slim}), max_tokens=300)
-    pick = json.loads(text[text.find("{"): text.rfind("}") + 1])
-    p = products[int(pick["index"])]
+    prompt = json.dumps({"ingredient": item, "needed": need_desc, "products": slim})
+    pick = None
+    for _ in range(2):
+        pick = _parse_pick(llm.complete(PICK_SYSTEM, prompt, max_tokens=500, json_mode=True),
+                           len(products))
+        if pick:
+            break
+    if not pick:
+        qty, unit = _size_from(products[0])
+        pick = {"index": 0, "pkg_qty": qty, "pkg_unit": unit,
+                "reason": "model reply unreadable; took the top search result"}
+    p = products[pick["index"]]
     return {
         "product_id": str(p.get("product_id") or p.get("id") or p.get("productId")),
         "sku_id": str(p.get("sku") or p.get("sku_id") or p.get("skuId") or "") or None,
         "name": p.get("name"),
-        "pkg_qty": float(pick["pkg_qty"]),
+        "pkg_qty": pick["pkg_qty"],
         "pkg_unit": pick["pkg_unit"],
         "price": _price(p),
         "reason": pick.get("reason", ""),
