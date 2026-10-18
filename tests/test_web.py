@@ -79,3 +79,42 @@ def test_amounts_read_like_a_recipe():
     assert service.amount(14.7868, "ml") == "1 tbsp"
     assert service.amount(3, "clove") == "3 clove"
     assert service.amount(2, "ea") == "2"
+
+
+@pytest.mark.parametrize("finish,saved", [("done", True), ("cancel", False)])
+def test_heb_sign_in_from_the_page(client, monkeypatch, finish, saved):
+    import threading
+
+    from mealagent.sources import heb_session
+    answered = threading.Event()
+    result = {}
+
+    def fake_login(wait_for_user):                       # stands in for the real browser window
+        result["saved"] = wait_for_user()
+        answered.set()
+        return {}
+
+    monkeypatch.setattr(heb_session, "login", fake_login)
+    monkeypatch.setattr(heb_session, "status", lambda: {"signed_in": result.get("saved", False)})
+    assert client.get("/api/heb").json()["signed_in"] is False
+    assert client.post("/api/heb/login", json={}).json() == {"login": "waiting"}
+    assert client.post("/api/heb/login", json={}).status_code == 409      # one window at a time
+    client.post(f"/api/heb/login/{finish}", json={})
+    assert answered.wait(5) and result["saved"] is saved
+    for _ in range(50):                                  # the sign-in thread finishes
+        if client.get("/api/heb").json()["login"] == "idle":
+            break
+        threading.Event().wait(0.05)
+    assert client.get("/api/heb").json() == {"signed_in": saved, "login": "idle", "error": None}
+
+
+def test_sign_in_message_on_page_not_cli_hint(client, monkeypatch):
+    from mealagent.sources import heb
+
+    def needs_login(*a):
+        raise heb.AuthRequired("HEB search needs you signed in: run `mealagent login heb`")
+
+    monkeypatch.setattr(service, "add_to_cart", needs_login)
+    p = client.post("/api/plans", json={"k": 2}).json()
+    r = client.post(f"/api/plans/{p['id']}/cart", json={"confirm": True})
+    assert r.status_code == 401 and "mealagent" not in r.json()["error"]

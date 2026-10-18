@@ -8,6 +8,7 @@ another site can't send here without the browser asking this server first.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import uuid
@@ -22,6 +23,9 @@ from . import db, learn, service
 
 JOBS: dict[str, dict] = {}
 _job_lock = threading.Lock()
+SIGN_IN_HINT = "HEB needs you to sign in."
+LOGIN: dict = {"state": "idle", "error": None, "cancel": False}   # state: idle | waiting | saving
+_login_done = threading.Event()
 
 
 def _plan_json(conn, plan_id: int, p) -> dict:
@@ -135,8 +139,8 @@ def _run_job(job: dict, plan_id: int | None) -> None:
                                  "price": pick["price"] if pick else None, "error": error})
 
         service.match(conn, missing, progress)
-    except heb.AuthRequired as e:
-        job["error"] = str(e)
+    except heb.AuthRequired:
+        job["error"], job["sign_in"] = SIGN_IN_HINT, True
     except Exception as e:
         job["error"] = f"{type(e).__name__}: {e}"
     finally:
@@ -149,7 +153,8 @@ async def start_match(request: Request) -> Response:
     with _job_lock:
         if any(not j["done"] for j in JOBS.values()):
             return _error(409, "a product search is already running")
-        job = {"id": uuid.uuid4().hex, "items": [], "total": None, "done": False, "error": None}
+        job = {"id": uuid.uuid4().hex, "items": [], "total": None, "done": False, "error": None,
+               "sign_in": False}
         JOBS[job["id"]] = job
     threading.Thread(target=_run_job, args=(job, plan_id), daemon=True).start()
     return JSONResponse(job)
@@ -185,8 +190,8 @@ async def add_to_cart(request: Request) -> Response:
         added = service.add_to_cart(conn, plan_id, service.load_plan(conn, plan_id))
     except service.NotFound as e:
         return _error(404, str(e))
-    except heb.AuthRequired as e:
-        return _error(401, str(e))
+    except heb.AuthRequired:
+        return _error(401, SIGN_IN_HINT)
     return JSONResponse({"added": added})
 
 
@@ -194,9 +199,57 @@ def review(request: Request) -> Response:
     from .sources import heb
     try:
         out = service.review_cart(db.connect(), request.path_params["plan_id"])
-    except heb.AuthRequired as e:
-        return _error(401, str(e))
+    except heb.AuthRequired:
+        return _error(401, SIGN_IN_HINT)
     return JSONResponse([{"item": i, "action": a} for i, a in out])
+
+
+def heb_status(request: Request) -> Response:
+    from .sources import heb_session
+    return JSONResponse({**heb_session.status(), "login": LOGIN["state"], "error": LOGIN["error"]})
+
+
+def _run_login() -> None:
+    from .sources import heb_session
+    try:
+        # Waits for "I'm signed in" on the page, or gives up after 15 minutes.
+        heb_session.login(lambda: _login_done.wait(timeout=900) and not LOGIN.get("cancel"))
+        LOGIN["error"] = None
+    except Exception as e:
+        LOGIN["error"] = f"{type(e).__name__}: {e}"
+    finally:
+        LOGIN["state"] = "idle"
+
+
+async def heb_login(request: Request) -> Response:
+    """Open your browser on HEB's sign-in page, the same window `mealagent login heb` uses."""
+    if LOGIN["state"] != "idle":
+        return _error(409, "a sign-in window is already open")
+    LOGIN.update(state="waiting", error=None, cancel=False)
+    _login_done.clear()
+    threading.Thread(target=_run_login, daemon=True).start()
+    return JSONResponse({"login": "waiting"})
+
+
+async def heb_login_done(request: Request) -> Response:
+    """You've signed in: save the session from that window and close it."""
+    if LOGIN["state"] != "waiting":
+        return _error(409, "no sign-in window is open")
+    LOGIN["state"] = "saving"
+    _login_done.set()
+    for _ in range(60):                                  # saving takes a few seconds
+        if LOGIN["state"] == "idle":
+            break
+        await asyncio.sleep(0.5)
+    return heb_status(request)
+
+
+async def heb_login_cancel(request: Request) -> Response:
+    """Close the sign-in window without saving."""
+    if LOGIN["state"] == "waiting":
+        LOGIN["cancel"] = True
+        _login_done.set()
+    return JSONResponse({"ok": True})
 
 
 def create_app(port: int):
@@ -224,6 +277,10 @@ def create_app(port: int):
         Route("/api/plans/{plan_id:int}/cart", add_to_cart, methods=["POST"]),
         Route("/api/plans/{plan_id:int}/review", review, methods=["POST"]),
         Route("/api/jobs/{job_id}", get_job),
+        Route("/api/heb", heb_status),
+        Route("/api/heb/login", heb_login, methods=["POST"]),
+        Route("/api/heb/login/done", heb_login_done, methods=["POST"]),
+        Route("/api/heb/login/cancel", heb_login_cancel, methods=["POST"]),
         Route("/api/recipes", recipes),
         Route("/api/recipes/{recipe_id}/cooked", cooked, methods=["POST"]),
     ])

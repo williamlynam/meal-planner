@@ -34,6 +34,8 @@
   button, select, input { font: inherit; color: inherit; }
   .wrap { max-width: 1080px; margin: 0 auto; padding: 0 16px 64px; }
 
+  header .spacer { flex: 1; }
+  .ok-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--good); margin-right: 6px; }
   header { display: flex; align-items: center; gap: 24px; padding: 18px 0 14px; flex-wrap: wrap; }
   header h1 { font-size: 19px; margin: 0; letter-spacing: -.01em; }
   nav { display: flex; gap: 4px; }
@@ -127,6 +129,8 @@
       <button role="tab" aria-selected="true" data-tab="week">This week</button>
       <button role="tab" aria-selected="false" data-tab="recipes">Recipes</button>
     </nav>
+    <span class="spacer"></span>
+    <span id="heb-status" class="meta"></span>
   </header>
 
   <!-- This week -->
@@ -227,6 +231,19 @@
   </div>
 </dialog>
 
+<dialog id="login-dialog">
+  <div class="body">
+    <h3>Sign in to HEB</h3>
+    <p>A browser window opened on H‑E‑B's sign-in page. Sign in there, then come back and press <b>I'm signed in</b>.</p>
+    <p class="note">This uses the meal planner's own browser profile, so it doesn't touch your usual browser. You stay signed in for weeks.</p>
+    <p class="missing" id="login-error"></p>
+  </div>
+  <div class="foot">
+    <button class="btn" id="login-cancel">Cancel</button>
+    <button class="btn primary" id="login-done">I'm signed in</button>
+  </div>
+</dialog>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -242,7 +259,7 @@ async function api(path, body) {
   const opts = body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)};
   const res = await fetch(path, opts);
   const data = await res.json().catch(() => null);
-  if (!res.ok) throw new Error((data && data.error) || res.statusText);
+  if (!res.ok) { const e = new Error((data && data.error) || res.statusText); e.status = res.status; throw e; }
   return data;
 }
 
@@ -257,6 +274,39 @@ function busy(btn, on, label) {
   if (on) { btn.dataset.label = btn.textContent; btn.textContent = label; btn.disabled = true; }
   else { btn.textContent = btn.dataset.label || btn.textContent; btn.disabled = false; }
 }
+
+// ---- HEB sign-in ----
+const signInButton = `<button class="btn small primary" data-sign-in>Sign in to HEB</button>`;
+async function refreshHeb() {
+  try {
+    const h = await api("/api/heb");
+    $("#heb-status").innerHTML = h.signed_in ? `<span class="ok-dot"></span>Signed in to HEB` : signInButton;
+  } catch (e) { $("#heb-status").textContent = ""; }
+}
+function failure(e) {                       // an error message, with a sign-in button when HEB wants one
+  return esc(e.message) + (e.status === 401 || e.signIn ? " " + signInButton : "");
+}
+async function startSignIn() {
+  $("#login-error").textContent = "";
+  try { await api("/api/heb/login", {}); }
+  catch (e) { if (e.status !== 409) { toast(e.message); return; } }   // 409: a window is already open
+  $("#login-dialog").showModal();
+}
+document.addEventListener("click", (ev) => { if (ev.target.closest("[data-sign-in]")) startSignIn(); });
+$("#login-cancel").onclick = () => { $("#login-dialog").close(); api("/api/heb/login/cancel", {}).catch(() => {}); };
+$("#login-dialog").addEventListener("cancel", () => api("/api/heb/login/cancel", {}).catch(() => {}));   // Esc key
+$("#login-done").onclick = async () => {
+  const btn = $("#login-done"); busy(btn, true, "Saving…");
+  try {
+    const h = await api("/api/heb/login/done", {});
+    if (h.error) { $("#login-error").textContent = h.error; return; }
+    $("#login-dialog").close();
+    toast(h.signed_in ? "Signed in to HEB" : "HEB didn't save a sign-in. Try again.");
+    if (h.signed_in) banner("", "");
+    refreshHeb();
+  } catch (e) { $("#login-error").textContent = e.message; }
+  finally { busy(btn, false); }
+};
 
 // ---- This week ----
 function renderPlan() {
@@ -342,11 +392,11 @@ $("#match").onclick = async () => {
         : `<span class="missing">? ${esc(i.item)}: ${esc(i.error || "no matching product")}</span>`}</li>`).join("");
       log.scrollTop = log.scrollHeight;
     }
-    if (job.error) { $("#match-title").innerHTML = `<span class="missing">${esc(job.error)}</span>`; }
+    if (job.error) { $("#match-title").innerHTML = `<span class="missing">${failure({message: job.error, signIn: job.sign_in})}</span>`; }
     else { $("#match-title").textContent = `Done: ${job.items.filter((i) => i.product).length} of ${job.total} found.`; }
     plan = await api(`/api/plans/${plan.id}`); renderPlan();
   } catch (e) { $("#match-title").innerHTML = `<span class="missing">${esc(e.message)}</span>`; }
-  finally { busy(btn, false); renderPlan(); }
+  finally { busy(btn, false); renderPlan(); refreshHeb(); }
 };
 
 $("#cart").onclick = async () => {
@@ -367,7 +417,7 @@ $("#cart-confirm").onclick = async () => {
     $("#cart-dialog").close();
     banner("good", `Added ${r.added} items to your HEB cart. Edit it on <a href="https://www.heb.com/cart" target="_blank" rel="noopener">heb.com</a>, then press <b>Check my HEB cart</b> so the planner learns from your changes.`);
     plan = await api(`/api/plans/${plan.id}`); renderPlan();
-  } catch (e) { $("#cart-dialog").close(); banner("warn", esc(e.message)); }
+  } catch (e) { $("#cart-dialog").close(); banner("warn", failure(e)); refreshHeb(); }
   finally { busy(btn, false); }
 };
 
@@ -377,7 +427,7 @@ $("#review").onclick = async () => {
     const out = await api(`/api/plans/${plan.id}/review`, {});
     const kept = out.filter((o) => o.action === "kept").length;
     banner("info", `Kept ${kept} of ${out.length}. Removed: ${esc(out.filter((o) => o.action === "removed").map((o) => o.item).join(", ") || "none")}.`);
-  } catch (e) { banner("warn", esc(e.message)); }
+  } catch (e) { banner("warn", failure(e)); refreshHeb(); }
   finally { busy(btn, false); }
 };
 
@@ -450,6 +500,7 @@ document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
   if (b.dataset.tab === "recipes") loadRecipes(); else renderPlan();
 });
 
+refreshHeb();
 api("/api/plans/latest").then((p) => { plan = p; renderPlan(); })
   .catch((e) => banner("warn", esc(e.message)));
 </script>

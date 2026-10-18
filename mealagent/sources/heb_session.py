@@ -56,9 +56,31 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+def _close_leftovers(offscreen_only: bool) -> None:
+    """End browsers still running on this profile. A launch on a profile that's
+    already open just hands its page to the running browser, which never opens our
+    debugging port, so every renewal would fail. One is left behind when the
+    program using it is stopped mid-renewal, before it could close the browser."""
+    marker = "-32000" if offscreen_only else ""          # off-screen windows are ours
+    if os.name == "nt":
+        script = ("Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*"
+                  f"{PROFILE}*' -and $_.CommandLine -like '*{marker}*' -and "
+                  "$_.CommandLine -notlike '*--type=*' } | ForEach-Object { $_.ProcessId }")
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                             capture_output=True, text=True, timeout=60).stdout
+        for pid in out.split():
+            subprocess.run(["taskkill", "/T", "/F", "/PID", pid], capture_output=True)
+    else:
+        subprocess.run(["pkill", "-f", f"--user-data-dir={PROFILE}.*{marker}"], capture_output=True)
+    time.sleep(1)                                        # let it release the profile
+
+
 @contextmanager
 def _browser(url: str, offscreen: bool):
     """Start the browser as a normal program on `url`, yield a CDP endpoint, then close it."""
+    # Off-screen renewals only clear off-screen leftovers, so they never close a
+    # sign-in window you're using; signing in starts clean.
+    _close_leftovers(offscreen_only=offscreen)
     port = _free_port()
     args = [_browser_exe(), f"--user-data-dir={PROFILE}", f"--remote-debugging-port={port}",
             "--no-first-run", "--no-default-browser-check", url]
@@ -165,10 +187,17 @@ def load() -> dict:
 
 def login(wait_for_user) -> dict:
     """Open the browser on HEB's sign-in page; `wait_for_user()` returns once the
-    person says they're signed in. Returns the saved state."""
+    person says they're signed in, or False to close the window without saving.
+    Returns the saved state."""
     with _browser(LOGIN, offscreen=False) as endpoint:
-        wait_for_user()
+        if wait_for_user() is False:
+            return load()
         return _save(_grab(endpoint, wait_for_token_s=10))
+
+
+def status() -> dict:
+    """{"signed_in": ...} for the UI: whether HEB's session cookie is saved and unexpired."""
+    return {"signed_in": signed_in(load())}
 
 
 def fresh() -> dict:
