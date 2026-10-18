@@ -120,14 +120,10 @@ def test_heb_session_state(tmp_path, monkeypatch):
     monkeypatch.setattr(hs, "AUTH_PATH", tmp_path / "auth.json")
     token = lambda secs: json.dumps({"renewTime": (time.time() + secs) * 1000})
 
-    class Ctx:
-        def storage_state(self):
-            return {"cookies": [{"name": "sat", "domain": ".heb.com", "expires": -1}],
-                    "origins": [{"origin": "https://accounts.heb.com", "localStorage": []},
-                                {"origin": "https://www.heb.com",
-                                 "localStorage": [{"name": "reese84", "value": token(600)}]}]}
-
-    state = hs._save(Ctx())
+    state = hs._save({"cookies": [{"name": "sat", "domain": ".heb.com", "expires": -1}],
+                      "origins": [{"origin": "https://accounts.heb.com", "localStorage": []},
+                                  {"origin": "https://www.heb.com",
+                                   "localStorage": [{"name": "reese84", "value": token(600)}]}]})
     assert state["origins"][0]["origin"] == "https://www.heb.com"   # the server reads origins[0]
     assert hs.load() == state and hs.signed_in(state) and hs._reese84_ok(state)
     stale = {"origins": [{"localStorage": [{"name": "reese84", "value": token(30)}]}]}

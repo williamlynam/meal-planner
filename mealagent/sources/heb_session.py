@@ -1,17 +1,24 @@
-"""HEB sign-in through your own Chrome (or Edge) instead of the HEB server's
-bundled Chromium, which heb.com's bot protection blocks ("errorCode 15").
+"""HEB sign-in through your own Edge (or Chrome), started the normal way.
 
-We keep a dedicated browser profile in ~/.mealagent/heb-browser so you sign in
-once, and write its cookies and localStorage to the file the HEB server reads
-(~/.texas-grocery-mcp/auth.json). HEB's bot-check token (reese84) only lasts
-minutes, so `fresh()` reopens that profile briefly to renew it before each run
-that talks to HEB.
+heb.com's bot protection blocks browsers that a script launches and drives:
+the HEB server's bundled Chromium gets "errorCode 15", and Playwright-launched
+Edge gets "too many requests". So we start your installed browser as a plain
+program with its own profile (~/.mealagent/heb-browser), let the page load like
+any visit, and only then attach over the DevTools port to copy cookies and
+localStorage into the file the HEB server reads (~/.texas-grocery-mcp/auth.json).
+
+HEB's bot-check token (reese84) only lasts minutes, so `fresh()` reopens that
+profile off-screen to renew it before each run that talks to HEB.
 """
 from __future__ import annotations
 
 import json
 import os
+import shutil
+import socket
+import subprocess
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -20,26 +27,90 @@ AUTH_PATH = Path(os.environ.get("AUTH_STATE_PATH") or Path.home() / ".texas-groc
 HOME = "https://www.heb.com"
 LOGIN = "https://www.heb.com/my-account/login"
 SESSION_COOKIES = {"sat", "DYN_USER_ID"}          # what the HEB server checks for
+DOMAIN = "heb.com"
 
 
-def _open(p, offscreen: bool):
-    args = ["--disable-blink-features=AutomationControlled", "--no-first-run",
-            "--no-default-browser-check"]
+def _browser_exe() -> str:
+    if os.environ.get("HEB_BROWSER"):
+        return os.environ["HEB_BROWSER"]
+    pf, pf86, local = (os.environ.get(k, "") for k in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"))
+    candidates = [
+        Path(pf86) / "Microsoft/Edge/Application/msedge.exe",
+        Path(pf) / "Microsoft/Edge/Application/msedge.exe",
+        Path(pf) / "Google/Chrome/Application/chrome.exe",
+        Path(pf86) / "Google/Chrome/Application/chrome.exe",
+        Path(local) / "Google/Chrome/Application/chrome.exe",
+    ]
+    for c in candidates:
+        if c.is_file():
+            return str(c)
+    for name in ("microsoft-edge", "google-chrome", "chromium", "chromium-browser"):
+        if shutil.which(name):
+            return shutil.which(name)
+    raise RuntimeError("Couldn't find Edge or Chrome. Set HEB_BROWSER in .env to its .exe path.")
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@contextmanager
+def _browser(url: str, offscreen: bool):
+    """Start the browser as a normal program on `url`, yield a CDP endpoint, then close it."""
+    port = _free_port()
+    args = [_browser_exe(), f"--user-data-dir={PROFILE}", f"--remote-debugging-port={port}",
+            "--no-first-run", "--no-default-browser-check", url]
     if offscreen:
-        args.append("--window-position=-32000,-32000")
-    last = None
-    for channel in ("chrome", "msedge"):                 # installed browsers, not bundled Chromium
+        args[1:1] = ["--window-position=-32000,-32000", "--window-size=800,600"]
+    PROFILE.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.Popen(args)
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
         try:
-            return p.chromium.launch_persistent_context(
-                str(PROFILE), channel=channel, headless=False, args=args,
-                ignore_default_args=["--enable-automation"], no_viewport=True)
-        except Exception as e:                           # that browser isn't installed
-            last = e
-    raise RuntimeError(f"Couldn't start Chrome or Edge: {last}")
+            proc.terminate()
+            proc.wait(timeout=10)
+        except Exception:
+            proc.kill()
 
 
-def _save(ctx) -> dict:
-    state = ctx.storage_state()
+def _grab(endpoint: str, wait_for_token_s: float = 0) -> dict:
+    """Attach to the running browser and copy HEB's cookies and localStorage."""
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        for _ in range(30):                              # browser may still be starting
+            try:
+                browser = p.chromium.connect_over_cdp(endpoint)
+                break
+            except Exception:
+                time.sleep(1)
+        else:
+            raise RuntimeError("Couldn't connect to the browser window.")
+        ctx = browser.contexts[0]
+        for _ in range(15):
+            page = next((pg for pg in ctx.pages if DOMAIN in pg.url), None)
+            if page:
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError("No H-E-B tab is open in that browser window.")
+        deadline = time.time() + wait_for_token_s
+        while True:
+            store = page.evaluate("Object.entries(window.localStorage)")
+            if any(k == "reese84" for k, _ in store) or time.time() >= deadline:
+                break
+            time.sleep(1)
+        state = {"cookies": [c for c in ctx.cookies() if DOMAIN in c.get("domain", "")],
+                 "origins": [{"origin": HOME,
+                              "localStorage": [{"name": k, "value": v} for k, v in store]}]}
+        browser.close()                                  # detaches; the process is ended by _browser
+    return state
+
+
+def _save(state: dict) -> dict:
     # The HEB server reads reese84 from the first origin, so put heb.com first.
     state["origins"].sort(key=lambda o: "www.heb.com" not in o.get("origin", ""))
     AUTH_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -61,7 +132,7 @@ def _reese84_ok(state: dict, margin_s: int = 60) -> bool:
 
 def signed_in(state: dict) -> bool:
     now = datetime.now(timezone.utc).timestamp()
-    return any(c.get("name") in SESSION_COOKIES and "heb.com" in c.get("domain", "")
+    return any(c.get("name") in SESSION_COOKIES and DOMAIN in c.get("domain", "")
                and (c.get("expires", -1) in (-1, None) or c["expires"] > now)
                for c in state.get("cookies", []))
 
@@ -74,35 +145,19 @@ def load() -> dict:
 
 
 def login(wait_for_user) -> dict:
-    """Open a visible browser on HEB's sign-in page; `wait_for_user()` returns
-    once the person says they're signed in. Returns the saved state."""
-    from playwright.sync_api import sync_playwright
-
-    with sync_playwright() as p:
-        ctx = _open(p, offscreen=False)
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        page.goto(LOGIN, wait_until="domcontentloaded")
+    """Open the browser on HEB's sign-in page; `wait_for_user()` returns once the
+    person says they're signed in. Returns the saved state."""
+    with _browser(LOGIN, offscreen=False) as endpoint:
         wait_for_user()
-        page.goto(HOME, wait_until="load")
-        page.wait_for_timeout(3000)                      # let the bot check write reese84
-        state = _save(ctx)
-        ctx.close()
-    return state
+        return _save(_grab(endpoint, wait_for_token_s=10))
 
 
 def fresh() -> dict:
-    """Renew HEB's short-lived bot token from the saved profile, out of sight.
+    """Renew HEB's short-lived bot token from the saved profile, off-screen.
     Does nothing if the token is still good or you haven't signed in yet."""
     state = load()
     if not PROFILE.exists() or _reese84_ok(state):
         return state
-    from playwright.sync_api import sync_playwright
-
-    with sync_playwright() as p:
-        ctx = _open(p, offscreen=True)
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        page.goto(HOME, wait_until="load")
-        page.wait_for_timeout(3000)
-        state = _save(ctx)
-        ctx.close()
-    return state
+    with _browser(HOME, offscreen=True) as endpoint:
+        time.sleep(5)                                    # let the page and bot check load untouched
+        return _save(_grab(endpoint, wait_for_token_s=20))
