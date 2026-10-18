@@ -82,3 +82,48 @@ def test_parse_cache():
     out = normalize.parse_lines(conn, ["2 limes", "2 limes"], use_llm=False)
     assert out[0]["item"] == "lime" and len(out) == 2
     assert conn.execute("SELECT COUNT(*) FROM parse_cache").fetchone()[0] == 1
+
+
+def test_failed_model_parse_is_not_cached(monkeypatch):
+    conn = db.connect(":memory:")
+
+    def boom(lines):
+        raise ConnectionError("ollama not running")
+
+    monkeypatch.setattr(normalize, "_parse_with_llm", boom)
+    out = normalize.parse_lines(conn, ["2 limes"])
+    assert out[0]["item"] == "lime"
+    assert conn.execute("SELECT COUNT(*) FROM parse_cache").fetchone()[0] == 0
+
+
+def test_sync_skips_fully_parsed_recipes(monkeypatch):
+    from typer.testing import CliRunner
+
+    from mealagent import cli
+    from mealagent.sources import nyt
+
+    conn = db.connect(":memory:")
+    monkeypatch.setattr(db, "connect", lambda *a, **k: conn)
+    monkeypatch.setattr(normalize, "_parse_with_llm",
+                        lambda lines: [normalize.parse_line_fallback(l) for l in lines])
+    fetched = []
+
+    class Srv:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    monkeypatch.setattr(nyt, "server", lambda: Srv())
+    monkeypatch.setattr(nyt, "list_saved", lambda s, pages: [{"id": "1"}, {"id": "2"}])
+
+    def get(s, rid):
+        fetched.append(rid)
+        return {"id": rid, "title": rid, "ingredient_lines": [f"{rid} lime"], "tags": []}
+
+    monkeypatch.setattr(nyt, "get", get)
+    run = lambda *args: CliRunner().invoke(cli.app, ["sync", *args])
+    assert run().exit_code == 0 and fetched == ["1", "2"]
+    assert run().exit_code == 0 and fetched == ["1", "2"]          # nothing left to do
+    assert run("--refresh").exit_code == 0 and fetched[2:] == ["1", "2"]

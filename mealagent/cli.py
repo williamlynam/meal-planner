@@ -143,17 +143,26 @@ def stores(address: str = typer.Argument(..., help="zip code or address"),
 
 @login_app.command("nyt")
 def login_nyt(cookie: str = typer.Option(..., prompt="NYT-S cookie value", hide_input=True),
-              user_id: str = typer.Option(..., prompt="regi_id (from regi_cookie)")):
+              user_id: str = typer.Option(
+                  "", prompt="Your NYT user number (Enter to skip)", show_default=False)):
     """Store your NYT Cooking session so `sync` can read your saved recipe box.
 
     In your browser, open cooking.nytimes.com while logged in, then DevTools (F12)
-    > Application > Cookies > https://cooking.nytimes.com. Copy the NYT-S value,
-    and the regi_id number from inside regi_cookie.
+    > Application > Cookies > https://cooking.nytimes.com. Copy the NYT-S value.
+    Your user number is the uid= in the nyt-jkidd cookie (or regi_id= in
+    regi_cookie). It's only needed to sync your saved recipe box.
     """
     from .sources import nyt
     with nyt.server() as s:
         res = nyt.login(s, cookie.strip(), user_id.strip())
-    con.print(f"[green]NYT login saved.[/] {res.get('message', '') if isinstance(res, dict) else ''}")
+    res = res if isinstance(res, dict) else {}
+    if res.get("verified") is False:
+        con.print(f"[yellow]Saved, but NYT didn't accept it:[/] {res.get('detail', '')}")
+    else:
+        con.print("[green]NYT login saved.[/]")
+    if not user_id.strip():
+        con.print("[dim]No user number yet, so `sync` can't read your recipe box. "
+                  "Run `mealagent login nyt` again once you have it.[/]")
 
 
 @login_app.command("heb")
@@ -172,14 +181,23 @@ def login_heb():
 
 
 @app.command()
-def sync(pages: int = 5, offline_parse: bool = False):
-    """Pull your NYT Cooking saved recipes and parse their ingredients."""
+def sync(pages: int = 5, offline_parse: bool = False,
+         refresh: bool = typer.Option(False, help="re-download recipes already synced")):
+    """Pull your NYT Cooking saved recipes and parse their ingredients.
+
+    Safe to stop with Ctrl+C: each recipe is saved as it finishes, and the next
+    run skips recipes that are already fully parsed."""
     from .sources import nyt
     conn = db.connect()
+    done = {r[0] for r in conn.execute(
+        """SELECT recipe_id FROM recipe_ingredient GROUP BY recipe_id
+           HAVING SUM(raw NOT IN (SELECT raw FROM parse_cache)) = 0""")}
     with nyt.server() as s:
         saved = nyt.list_saved(s, pages)
-        con.print(f"{len(saved)} saved recipes")
-        for item in saved:
+        todo = [i for i in saved
+                if refresh or str(i.get("id") or i.get("recipe_id")) not in done]
+        con.print(f"{len(saved)} saved recipes, {len(saved) - len(todo)} already synced")
+        for item in todo:
             rid = str(item.get("id") or item.get("recipe_id"))
             r = nyt.get(s, rid)
             db.upsert_recipe(conn, r, saved=True)
