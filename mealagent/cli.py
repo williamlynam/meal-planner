@@ -181,14 +181,23 @@ def login_heb():
 
 
 @app.command()
-def sync(pages: int = 5, offline_parse: bool = False):
-    """Pull your NYT Cooking saved recipes and parse their ingredients."""
+def sync(pages: int = 5, offline_parse: bool = False,
+         refresh: bool = typer.Option(False, help="re-download recipes already synced")):
+    """Pull your NYT Cooking saved recipes and parse their ingredients.
+
+    Safe to stop with Ctrl+C: each recipe is saved as it finishes, and the next
+    run skips recipes that are already fully parsed."""
     from .sources import nyt
     conn = db.connect()
+    done = {r[0] for r in conn.execute(
+        """SELECT recipe_id FROM recipe_ingredient GROUP BY recipe_id
+           HAVING SUM(raw NOT IN (SELECT raw FROM parse_cache)) = 0""")}
     with nyt.server() as s:
         saved = nyt.list_saved(s, pages)
-        con.print(f"{len(saved)} saved recipes")
-        for item in saved:
+        todo = [i for i in saved
+                if refresh or str(i.get("id") or i.get("recipe_id")) not in done]
+        con.print(f"{len(saved)} saved recipes, {len(saved) - len(todo)} already synced")
+        for item in todo:
             rid = str(item.get("id") or item.get("recipe_id"))
             r = nyt.get(s, rid)
             db.upsert_recipe(conn, r, saved=True)
