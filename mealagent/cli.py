@@ -24,10 +24,11 @@ from dotenv import load_dotenv
 from rich.console import Console
 from rich.table import Table
 
-from . import catalog, db, learn, normalize, units
-from .optimizer import Weights, plan as run_plan
+load_dotenv()      # before our imports: db, llm and the sources read settings at import
 
-load_dotenv()
+from . import catalog, db, learn, normalize, units  # noqa: E402
+from .optimizer import Weights, plan as run_plan  # noqa: E402
+
 app = typer.Typer(add_completion=False, help=__doc__)
 login_app = typer.Typer(add_completion=False, help="Sign in to NYT Cooking or HEB.")
 app.add_typer(login_app, name="login")
@@ -84,7 +85,6 @@ def tools():
 @app.command()
 def doctor():
     """Check that keys, MCP servers, tool names and logins are all in place."""
-    import os
     import shutil
 
     from .sources import heb, nyt
@@ -97,8 +97,9 @@ def doctor():
                   + (f"  [dim]{fix}[/]" if fix and not good else ""))
 
     con.print(f"[bold]Database[/] {db.DEFAULT_PATH.resolve()}")
-    row(bool(os.environ.get("ANTHROPIC_API_KEY")), "ANTHROPIC_API_KEY is set",
-        "add it to .env (console.anthropic.com)")
+    from . import llm
+    ready, fix = llm.status()
+    row(ready, f"model {llm.MODEL} via {llm.PROVIDER}", fix)
     row(bool(heb.STORE_ID), "HEB_STORE_ID is set", "run `mealagent stores <zip>`")
     for name, mod, expected, check_auth in (
             ("NYT", nyt, [nyt.T_SEARCH, nyt.T_GET, nyt.T_SAVED], nyt.auth_status),

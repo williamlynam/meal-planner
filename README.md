@@ -33,7 +33,10 @@ mealagent demo -k 3                                    # works with no accounts
 
 Then connect your accounts, once:
 
-1. Open `.env` and paste your `ANTHROPIC_API_KEY`.
+1. Pick the model in `.env`. It's set to a local model through
+   [Ollama](https://ollama.com) (`winget install Ollama.Ollama`, then
+   `ollama pull qwen3:4b`), which costs nothing to run. To use Claude instead, set
+   `MEALAGENT_LLM=anthropic` and paste your `ANTHROPIC_API_KEY`.
 2. `mealagent stores <your zip>` and put your store's id in `.env` as `HEB_STORE_ID`.
 3. `mealagent login nyt` asks for two values from your browser. On
    cooking.nytimes.com while logged in, press F12, then Application > Cookies >
@@ -95,7 +98,8 @@ Tune the weights with `--waste-weight` and `--cost-weight`. Preference comes fro
 | file | what it does |
 |---|---|
 | `schema.sql`, `db.py` | recipes, parsed ingredients, parse cache, SKU prefs, pantry, plans, cook log, cart events |
-| `normalize.py` | Claude parses ingredient lines in batches; results are cached; regex fallback |
+| `llm.py` | the model behind parsing and product picks: Ollama (local) or Claude |
+| `normalize.py` | the model parses ingredient lines in batches; results are cached; regex fallback |
 | `units.py` | g / ml / count canonical units, densities for cup→weight conversion |
 | `optimizer.py` | recipe-set selection and shopping list math |
 | `learn.py` | preferences from ratings and tags; SKU confidence; auto-staples |

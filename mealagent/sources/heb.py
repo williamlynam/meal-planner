@@ -14,6 +14,7 @@ import json
 import os
 import re
 
+from .. import llm
 from ..optimizer import Package
 from .mcp_client import MCPServer
 
@@ -25,7 +26,6 @@ T_STORES = os.environ.get("HEB_TOOL_STORES", "store_search")
 T_SESSION_REFRESH = os.environ.get("HEB_TOOL_SESSION_REFRESH", "session_refresh")
 T_SESSION_STATUS = os.environ.get("HEB_TOOL_SESSION_STATUS", "session_status")
 STORE_ID = os.environ.get("HEB_STORE_ID")                 # your usual store
-MODEL = os.environ.get("MEALAGENT_MODEL", "claude-sonnet-5-5")
 
 PICK_SYSTEM = """You choose the best H-E-B product for a recipe ingredient.
 Prefer: the plain/standard version, H-E-B store brand when equivalent, the
@@ -75,19 +75,14 @@ def search(srv: MCPServer, query: str, limit: int = 8) -> list[dict]:
 
 
 def choose_product(srv: MCPServer, item: str, need_desc: str) -> dict | None:
-    """Search HEB and have Claude pick a product and read its package size."""
+    """Search HEB and have the model pick a product and read its package size."""
     products = search(srv, item)
     if not products:
         return None
-    import anthropic
-
     slim = [{k: p.get(k) for k in ("name", "brand", "size", "unit", "price", "description")
              if p.get(k) is not None} for p in products]
-    msg = anthropic.Anthropic().messages.create(
-        model=MODEL, max_tokens=300, system=PICK_SYSTEM,
-        messages=[{"role": "user", "content": json.dumps(
-            {"ingredient": item, "needed": need_desc, "products": slim})}])
-    text = msg.content[0].text
+    text = llm.complete(PICK_SYSTEM, json.dumps(
+        {"ingredient": item, "needed": need_desc, "products": slim}), max_tokens=300)
     pick = json.loads(text[text.find("{"): text.rfind("}") + 1])
     p = products[int(pick["index"])]
     return {
