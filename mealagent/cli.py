@@ -15,6 +15,8 @@
   mealagent prefer ITEM ID       pin an HEB product for an ingredient
   mealagent pantry ITEM QTY UNIT record what's on hand (QTY 0 = out, buy it)
   mealagent ui                   open the planner in your browser
+  mealagent app                  open it in its own window (closing it stops the server)
+  mealagent shortcut             add a Meal Planner shortcut to the Desktop and Start menu
 """
 from __future__ import annotations
 
@@ -337,6 +339,48 @@ def ui(port: int = 8765, browser: bool = typer.Option(True, help="open your brow
     if browser:
         threading.Timer(1.0, webbrowser.open, (url,)).start()
     uvicorn.run(create_app(port), host="127.0.0.1", port=port, log_level="warning")
+
+
+@app.command("app")
+def desktop_app():
+    """Open the planner in its own window (no terminal needed; see `shortcut`)."""
+    from .app import main
+    main()
+
+
+@app.command()
+def shortcut():
+    """Put a Meal Planner shortcut on your Desktop and in the Start menu (Windows)."""
+    import subprocess
+    import sys
+    from importlib import resources
+    from pathlib import Path
+
+    if sys.platform != "win32":
+        raise typer.BadParameter("shortcuts are for Windows; elsewhere run `mealagent app`")
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    icon = Path(str(resources.files("mealagent").joinpath("ui/icon.ico")))
+    project = Path(__file__).resolve().parents[1]
+    script = f"""
+$shell = New-Object -ComObject WScript.Shell
+foreach ($dir in [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs')) {{
+  $lnk = $shell.CreateShortcut((Join-Path $dir 'Meal Planner.lnk'))
+  $lnk.TargetPath = '{pythonw}'
+  $lnk.Arguments = '-m mealagent.app'
+  $lnk.WorkingDirectory = '{project}'
+  $lnk.IconLocation = '{icon},0'
+  $lnk.Description = 'Plan meals and fill your HEB cart'
+  $lnk.Save()
+  Write-Output (Join-Path $dir 'Meal Planner.lnk')
+}}"""
+    out = subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                         capture_output=True, text=True)
+    if out.returncode:
+        con.print(f"[red]{out.stderr.strip()}[/]")
+        raise typer.Exit(1)
+    for line in out.stdout.splitlines():
+        con.print(f"✓ {line}")
+    con.print("Open Meal Planner from your Desktop or Start menu; right-click it there to pin it.")
 
 
 @app.command()

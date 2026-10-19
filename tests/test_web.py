@@ -564,3 +564,12 @@ def test_clear_history(client, conn, monkeypatch):
 
     client.post("/api/plans/history/clear", json={"confirm": True, "ratings": True})
     assert conn.execute("SELECT COUNT(*) FROM rating").fetchone()[0] == 0
+
+
+def test_app_icon(client):
+    png = client.get("/icon.png")
+    assert png.status_code == 200 and png.headers["content-type"] == "image/png"
+    assert png.content.startswith(b"\x89PNG")
+    ico = client.get("/favicon.ico")
+    assert ico.headers["content-type"] == "image/x-icon" and ico.content[:4] == b"\x00\x00\x01\x00"
+    assert 'rel="icon"' in client.get("/").text

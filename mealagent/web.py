@@ -106,6 +106,13 @@ def index(request: Request) -> Response:
     return HTMLResponse(resources.files("mealagent").joinpath("ui/index.html").read_text("utf-8"))
 
 
+def icon(request: Request) -> Response:
+    name = "icon.ico" if request.url.path.endswith(".ico") else "icon.png"
+    data = resources.files("mealagent").joinpath(f"ui/{name}").read_bytes()
+    return Response(data, media_type="image/x-icon" if name.endswith(".ico") else "image/png",
+                    headers={"Cache-Control": "max-age=86400"})
+
+
 def latest(request: Request) -> Response:
     conn = db.connect()
     plan_id = service.latest_plan_id(conn)
@@ -555,6 +562,8 @@ def create_app(port: int):
 
     inner = Starlette(exception_handlers={Exception: _unexpected}, routes=[
         Route("/", index),
+        Route("/icon.png", icon),
+        Route("/favicon.ico", icon),
         Route("/api/plans/latest", latest),
         Route("/api/plans", new_plan, methods=["POST"]),
         Route("/api/plans/{plan_id:int}", get_plan),

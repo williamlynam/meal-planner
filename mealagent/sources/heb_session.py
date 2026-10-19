@@ -56,6 +56,10 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+# No console window flashing up when the desktop app (pythonw) runs a helper.
+_NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+
 def _close_leftovers(offscreen_only: bool, profile: Path = PROFILE) -> None:
     """End browsers still running on this profile. A launch on a profile that's
     already open just hands its page to the running browser, which never opens our
@@ -67,9 +71,9 @@ def _close_leftovers(offscreen_only: bool, profile: Path = PROFILE) -> None:
                   f"{profile}*' -and $_.CommandLine -like '*{marker}*' -and "
                   "$_.CommandLine -notlike '*--type=*' } | ForEach-Object { $_.ProcessId }")
         out = subprocess.run(["powershell", "-NoProfile", "-Command", script],
-                             capture_output=True, text=True, timeout=60).stdout
+                             capture_output=True, text=True, timeout=60, **_NO_WINDOW).stdout
         for pid in out.split():
-            subprocess.run(["taskkill", "/T", "/F", "/PID", pid], capture_output=True)
+            subprocess.run(["taskkill", "/T", "/F", "/PID", pid], capture_output=True, **_NO_WINDOW)
     else:
         subprocess.run(["pkill", "-f", f"--user-data-dir={profile}.*{marker}"], capture_output=True)
     time.sleep(1)                                        # let it release the profile

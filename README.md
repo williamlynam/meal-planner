@@ -50,6 +50,18 @@ Then connect your accounts, once:
 On macOS or Linux the same works with `python3 -m venv .venv`,
 `pip install -e '.[live,dev]'` and `playwright install chromium`.
 
+## As a desktop app
+
+```powershell
+mealagent shortcut
+```
+
+puts a **Meal Planner** shortcut on your Desktop and in the Start menu (right-click
+it to pin it to the taskbar). It opens the planner in its own window, with no
+terminal; closing the window stops it. It runs this folder's `.venv`, so pulling
+updates with git is all it takes. Its log is `~/.mealagent/app.log`.
+`mealagent app` does the same from a terminal.
+
 ## In your browser
 
 ```powershell

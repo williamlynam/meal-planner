@@ -32,4 +32,4 @@ build-backend = "setuptools.build_meta"
 include = ["mealagent*"]
 
 [tool.setuptools.package-data]
-mealagent = ["schema.sql", "ui/*.html"]
+mealagent = ["schema.sql", "ui/*.html", "ui/*.png", "ui/*.ico"]
