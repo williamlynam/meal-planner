@@ -62,8 +62,28 @@ def _window_open(debug_port: int) -> bool:
         return False
 
 
+def _any_window_port() -> int | None:
+    """The debugging port of a Meal Planner window that's open now, if any. A window
+    opened while this one was closing is a new browser process with its own port."""
+    import re
+
+    from .sources.heb_session import _NO_WINDOW
+    if os.name == "nt":
+        script = ("Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*"
+                  f"{WINDOW_PROFILE}*' -and $_.CommandLine -notlike '*--type=*' }} | "
+                  "ForEach-Object { $_.CommandLine }")
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                             capture_output=True, text=True, timeout=30, **_NO_WINDOW).stdout
+    else:
+        out = subprocess.run(["pgrep", "-af", str(WINDOW_PROFILE)], capture_output=True, text=True).stdout
+    for m in re.finditer(r"--remote-debugging-port=(\d+)", out):
+        if _window_open(int(m.group(1))):
+            return int(m.group(1))
+    return None
+
+
 def _watch(debug_port: int, server) -> None:
-    """Stop the server once the window has been closed."""
+    """Stop the server once no Meal Planner window is open."""
     for _ in range(60):                                  # wait for the window to come up
         if _window_open(debug_port):
             break
@@ -72,9 +92,46 @@ def _watch(debug_port: int, server) -> None:
     while not server.should_exit:
         misses = 0 if _window_open(debug_port) else misses + 1
         if misses >= 2:
-            logging.info("window closed; stopping")
-            server.should_exit = True
+            # Closed and reopened quickly: the new window found this server still
+            # running and used it, so follow that window instead of stopping.
+            other = _any_window_port()
+            if other:
+                logging.info("window reopened; following it")
+                debug_port, misses = other, 0
+            else:
+                logging.info("window closed; stopping")
+                server.should_exit = True
         time.sleep(2)
+
+
+def _server_is_current(url: str) -> bool:
+    """Whether the server already running has today's code (not one started before
+    an update, which would answer new pages with "Not Found")."""
+    import json
+
+    from .web import code_version
+    try:
+        with urllib.request.urlopen(f"{url}/api/version", timeout=3) as r:
+            return json.loads(r.read()).get("code") == code_version()
+    except OSError:                                       # 404: from before versions existed
+        return False
+
+
+def _stop_old_server(port: int) -> bool:
+    """Stop the planner server listening on `port`, if it is one (never anything else)."""
+    if os.name != "nt":
+        return False
+    from .sources.heb_session import _NO_WINDOW
+    script = (f"$p = (Get-NetTCPConnection -LocalPort {port} -State Listen -ErrorAction SilentlyContinue).OwningProcess; "
+              "foreach ($id in $p) { $c = (Get-CimInstance Win32_Process -Filter \"ProcessId=$id\").CommandLine; "
+              "if ($c -like '*mealagent*') { Stop-Process -Id $id -Force; 'stopped' } }")
+    out = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True,
+                         text=True, timeout=30, **_NO_WINDOW).stdout
+    for _ in range(50):
+        if not _listening(port):
+            return "stopped" in out
+        time.sleep(0.1)
+    return False
 
 
 def main() -> None:
@@ -85,10 +142,17 @@ def main() -> None:
                         format="%(asctime)s %(levelname)s %(message)s")
     url = f"http://127.0.0.1:{PORT}"
 
-    if _listening(PORT):                                  # already running: just show it
-        logging.info("server already running at %s", url)
-        open_window(url)
-        return
+    restarted = False
+    if _listening(PORT):
+        if _server_is_current(url):                       # already running: just show it
+            logging.info("server already running at %s", url)
+            open_window(url)
+            return
+        logging.info("server running older code; restarting it")
+        if not _stop_old_server(PORT):
+            open_window(url)                              # not ours to stop; show what's there
+            return
+        restarted = True
 
     import uvicorn
 
@@ -103,7 +167,10 @@ def main() -> None:
             if _listening(PORT):
                 break
             time.sleep(0.1)
-        debug_port = open_window(url)
+        # After a restart, keep the window that's open rather than adding another.
+        # Otherwise a window that was already open (its server had stopped) is
+        # reused by the browser; watch that one.
+        debug_port = (restarted and _any_window_port()) or open_window(url) or _any_window_port()
         if debug_port:
             _watch(debug_port, server)
 

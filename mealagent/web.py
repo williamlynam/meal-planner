@@ -23,6 +23,15 @@ from starlette.routing import Route
 from . import catalog, db, learn, service
 from .sources import heb as heb_links
 
+def code_version() -> str:
+    """When the planner's code last changed, so a launcher can tell a server started
+    before an update (still running old code) from a current one."""
+    from pathlib import Path
+    pkg = Path(__file__).parent
+    return str(max(int(f.stat().st_mtime) for f in [*pkg.rglob("*.py"), *pkg.glob("ui/*"), pkg / "schema.sql"]))
+
+
+STARTED_WITH = code_version()
 JOBS: dict[str, dict] = {}
 _job_lock = threading.Lock()
 SIGN_IN_HINT = "HEB needs you to sign in."
@@ -58,6 +67,7 @@ def _plan_json(conn, plan_id: int, p) -> dict:
         "id": plan_id, "created_at": row["created_at"],
         # A draft until you add it to your cart; then it's saved, dated that day.
         "status": "ordered" if row["status"] in service.ORDERED else "draft",
+        "ordered_via": {"carted": "cart", "listed": "list"}.get(row["status"]),
         "score": round(p.score, 2), "cost": round(p.cost, 2), "waste": round(p.waste, 2),
         "recipes": [{"id": r.id, "title": r.title, "minutes": r.minutes, "tags": r.tags,
                      **{k: info[r.id][k] for k in ("url", "image", "author", "rating", "rating_count")}}
@@ -113,6 +123,10 @@ def icon(request: Request) -> Response:
                     headers={"Cache-Control": "max-age=86400"})
 
 
+def version(request: Request) -> Response:
+    return JSONResponse({"code": STARTED_WITH})
+
+
 def latest(request: Request) -> Response:
     conn = db.connect()
     plan_id = service.latest_plan_id(conn)
@@ -153,7 +167,7 @@ def recipes(request: Request) -> Response:
                   (SELECT stars FROM rating y WHERE y.recipe_id = r.id) AS rating,
                   (SELECT again FROM rating y WHERE y.recipe_id = r.id) AS again,
                   (SELECT MAX(p.created_at) FROM plan_recipe pr JOIN plan p ON p.id = pr.plan_id
-                   WHERE pr.recipe_id = r.id AND p.status IN ('carted', 'done')) AS last_cooked,
+                   WHERE pr.recipe_id = r.id AND p.status IN ('carted', 'listed', 'done')) AS last_cooked,
                   (SELECT COUNT(*) FROM recipe_ingredient i WHERE i.recipe_id = r.id) AS n_ingredients
            FROM recipe r WHERE (r.removed > 0) = ? ORDER BY r.title""", (removed,)).fetchall()
     return JSONResponse([{
@@ -347,6 +361,36 @@ async def add_to_cart(request: Request) -> Response:
         return _heb_failure(e)
     return JSONResponse({"added": len(added["added"]), "failed": added["failed"],
                          "repair": any(_outdated(f["error"]) for f in added["failed"])})
+
+
+def list_preview(request: Request) -> Response:
+    """What Add to HEB list would make: the list's name and its items."""
+    conn = db.connect()
+    try:
+        p = service.load_plan(conn, request.path_params["plan_id"])
+    except service.NotFound as e:
+        return _error(404, str(e))
+    return JSONResponse({"name": service.week_name(), "items": service.list_items(conn, p)})
+
+
+async def add_to_list(request: Request) -> Response:
+    """Make the plan's HEB list, after you confirmed it on the page."""
+    from .sources import heb
+    if (await _body(request)).get("confirm") is not True:
+        return _error(400, "confirm the list first")
+    plan_id = request.path_params["plan_id"]
+    conn = db.connect()
+    try:
+        p = service.load_plan(conn, plan_id)
+    except service.NotFound as e:
+        return _error(404, str(e))
+    try:
+        made = await run_in_threadpool(lambda: service.add_to_list(db.connect(), plan_id, p))
+    except heb.AuthRequired:
+        return _error(401, SIGN_IN_HINT)
+    except heb.ToolError as e:
+        return _error(502, f"HEB didn't make the list. Nothing was saved. ({str(e)[:200]})")
+    return JSONResponse(made)
 
 
 def review(request: Request) -> Response:
@@ -563,6 +607,7 @@ def create_app(port: int):
     inner = Starlette(exception_handlers={Exception: _unexpected}, routes=[
         Route("/", index),
         Route("/icon.png", icon),
+        Route("/api/version", version),
         Route("/favicon.ico", icon),
         Route("/api/plans/latest", latest),
         Route("/api/plans", new_plan, methods=["POST"]),
@@ -571,6 +616,8 @@ def create_app(port: int):
         Route("/api/plans/{plan_id:int}/cart", cart_preview),
         Route("/api/plans/{plan_id:int}/cart", add_to_cart, methods=["POST"]),
         Route("/api/plans/{plan_id:int}/review", review, methods=["POST"]),
+        Route("/api/plans/{plan_id:int}/list", list_preview),
+        Route("/api/plans/{plan_id:int}/list", add_to_list, methods=["POST"]),
         Route("/api/jobs/{job_id}", get_job),
         Route("/api/heb", heb_status),
         Route("/api/heb/login", heb_login, methods=["POST"]),

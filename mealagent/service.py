@@ -92,7 +92,7 @@ def set_package_size(conn, item: str, qty: float, unit: str) -> None:
 
 
 DRAFT = ("draft", "proposed")                 # 'proposed' is what drafts were called before
-ORDERED = ("carted", "done")
+ORDERED = ("carted", "listed", "done")
 
 
 def discard_drafts(conn) -> None:
@@ -227,19 +227,55 @@ def add_to_cart(conn, plan_id: int, p: Plan) -> dict:
     conn.executemany(
         "INSERT INTO cart_event (plan_id, item, product_id, qty, action) VALUES (?,?,?,?,'proposed')",
         [(plan_id, l.item, sp["product_id"], l.packages) for l, sp in added])
-    in_cart = {l.item for l, _ in added}
-    for l in p.lines:                                 # leftovers become pantry stock
-        if l.leftover > 0 and l.item in in_cart:
+    _save_ordered(conn, plan_id, p, [l for l, _ in added], "carted")
+    return {"added": [l.item for l, _ in added], "failed": failed}
+
+
+def _save_ordered(conn, plan_id: int, p: Plan, bought: list[LineItem], status: str) -> None:
+    """The plan is ordered (status 'carted' or 'listed'): save it to your history,
+    dated today, since this is the week you cook these recipes, and move what's
+    left over into the pantry."""
+    items = {l.item for l in bought}
+    for l in p.lines:
+        if l.leftover > 0 and l.item in items:
             conn.execute(
                 """INSERT INTO pantry (item, qty, unit, expires_on) VALUES (?,?,?,date('now','+7 days'))
                    ON CONFLICT(item) DO UPDATE SET qty=excluded.qty, unit=excluded.unit,
                    expires_on=excluded.expires_on, updated_at=CURRENT_TIMESTAMP""",
                 (l.item, l.leftover, l.base_unit))
-    # Saved now, dated today: this is the week you cooked these recipes.
-    conn.execute("UPDATE plan SET status='carted', created_at=CURRENT_TIMESTAMP, cost=? WHERE id=?",
-                 (round(sum(l.cost or 0 for l, _ in added), 2), plan_id))
+    conn.execute("UPDATE plan SET status=?, created_at=CURRENT_TIMESTAMP, cost=? WHERE id=?",
+                 (status, round(sum(l.cost or 0 for l in bought), 2), plan_id))
     conn.commit()
-    return {"added": [l.item for l, _ in added], "failed": failed}
+
+
+def week_name(day=None) -> str:
+    """'Week of Oct 19': what a plan's HEB list is called."""
+    from datetime import date
+    day = day or date.today()
+    return f"Week of {day:%b} {day.day}"
+
+
+def list_items(conn, p: Plan) -> list[dict]:
+    """What goes on the plan's HEB list: [{item, product_id, product, quantity}]. An
+    ingredient without an HEB product goes on as its name, so nothing is dropped."""
+    adds, missing = cart_items(conn, p)
+    out = [{"item": l.item, "product_id": sp["product_id"], "product": sp["name"],
+            "quantity": l.packages, "price": sp["price"]} for l, sp in adds]
+    out += [{"item": l.item, "product_id": None, "product": None, "quantity": l.packages,
+             "price": None} for l in missing]
+    return sorted(out, key=lambda i: i["item"])
+
+
+def add_to_list(conn, plan_id: int, p: Plan) -> dict:
+    """Put the plan on an HEB list named for this week (replacing a list you already
+    have with that name) and save the plan to your history.
+    Returns {"id", "name", "items", "replaced"}."""
+    from .sources import heb, heb_lists
+    items = list_items(conn, p)
+    made = heb_lists.make(week_name(), [{"product_id": i["product_id"], "name": i["item"],
+                                         "quantity": i["quantity"]} for i in items], heb.STORE_ID)
+    _save_ordered(conn, plan_id, p, [l for l in p.lines if l.packages], "listed")
+    return made
 
 
 def review_cart(conn, plan_id: int) -> list[tuple[str, str]]:

@@ -281,6 +281,7 @@
 
       <div class="list-actions">
         <button class="btn primary" id="cart">Add to HEB cart…</button>
+        <button class="btn primary" id="add-list">Add to HEB list…</button>
         <button class="btn" id="match">Find HEB products</button>
         <button class="btn" id="review" hidden>Check my HEB cart</button>
         <span class="meta">Nothing goes to HEB until you confirm.</span>
@@ -493,6 +494,18 @@
     <button class="btn" id="change-have">I already have this</button>
     <span class="spacer"></span>
     <button class="btn" data-close>Close</button>
+  </div>
+</dialog>
+
+<dialog id="list-dialog">
+  <div class="body">
+    <h3 id="list-title">Make an HEB list?</h3>
+    <p class="meta" id="list-note"></p>
+    <div id="list-rows"></div>
+  </div>
+  <div class="foot">
+    <button class="btn" data-close>Cancel</button>
+    <button class="btn primary" id="list-confirm">Make list</button>
   </div>
 </dialog>
 
@@ -763,8 +776,8 @@ function renderPlan() {
   $("#week").hidden = !plan;
   if (!plan) { $("#plan-label").textContent = ""; return; }
   $("#plan-label").textContent = plan.status === "ordered"
-    ? `${weekOf(plan.created_at)} · ordered`
-    : "Draft · saved to your history when you add it to your HEB cart";
+    ? `${weekOf(plan.created_at)} · ${plan.ordered_via === "list" ? "on your HEB list" : "ordered"}`
+    : "Draft · saved to your history when you add it to your HEB cart or a list";
   const buying = plan.lines.filter((l) => l.buy);
   $("#s-cost").textContent = money(plan.cost);
   $("#s-items").textContent = buying.length;
@@ -774,8 +787,8 @@ function renderPlan() {
   $("#list-meta").textContent = `for ${plan.recipes.length} recipes`;
   $("#match").textContent = plan.unmatched ? `Find HEB products (${plan.unmatched})` : "Find HEB products";
   $("#match").disabled = !plan.unmatched;
-  $("#review").hidden = plan.status !== "ordered";
-  $("#cart").hidden = plan.status === "ordered";
+  $("#review").hidden = plan.ordered_via !== "cart";
+  $("#cart").hidden = $("#add-list").hidden = plan.status === "ordered";
 
   $("#cards").innerHTML = plan.recipes.map((r) => recipeCard(r, {
     badge: locked.has(r.id) ? "Kept" : "",
@@ -884,6 +897,33 @@ $("#cart-confirm").onclick = async () => {
   } catch (e) { $("#cart-dialog").close(); banner("warn", failure(e)); refreshHeb(); }
   finally { busy(btn, false); }
 };
+$("#add-list").onclick = async () => {
+  try {
+    const l = await api(`/api/plans/${plan.id}/list`);
+    if (!l.items.length) { toast("Nothing to put on a list"); return; }
+    const named = l.items.filter((i) => !i.product_id).length;
+    $("#list-title").textContent = `Make HEB list "${l.name}"?`;
+    $("#list-note").textContent = `${l.items.length} items. A list you already have with this name is replaced.`
+      + (named ? ` ${named} without an HEB product go on by name.` : "");
+    $("#list-rows").innerHTML = l.items.map((i) => `<div class="cart-row"><b>${i.quantity}×</b>
+      <div>${i.product ? esc(i.product) : `${esc(i.item)} <span class="note">(by name)</span>`}</div>
+      <div class="num">${i.price != null ? money(i.price * i.quantity) : ""}</div></div>`).join("");
+    $("#list-confirm").textContent = `Make list with ${l.items.length} items`;
+    $("#list-dialog").showModal();
+  } catch (e) { banner("warn", failure(e)); }
+};
+$("#list-confirm").onclick = async () => {
+  const btn = $("#list-confirm"); busy(btn, true, "Making list…");
+  try {
+    const r = await api(`/api/plans/${plan.id}/list`, {confirm: true});
+    $("#list-dialog").close();
+    banner("good", `Made your HEB list "${esc(r.name)}" with ${r.items} items${r.replaced ? " (it replaced the old one)" : ""}.
+      <a href="https://www.heb.com/shopping-list" target="_blank" rel="noopener">Open your lists on heb.com</a>`);
+    plan = await api(`/api/plans/${plan.id}`); renderPlan();
+  } catch (e) { $("#list-dialog").close(); banner("warn", failure(e)); refreshHeb(); }
+  finally { busy(btn, false); }
+};
+
 $("#review").onclick = async () => {
   const btn = $("#review"); busy(btn, true, "Checking…");
   try {

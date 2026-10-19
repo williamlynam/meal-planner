@@ -77,6 +77,9 @@ opens the planner at http://127.0.0.1:8765. It runs only on your computer.
   **Find HEB products** fills in anything without a product, showing progress.
   **Add to HEB cart…** lists exactly what will be added and adds nothing until
   you confirm. Afterwards, **Check my HEB cart** learns from your edits.
+  **Add to HEB list…** instead makes an HEB shopping list named for the week
+  ("Week of Oct 19") with every item and quantity, replacing a list of that name;
+  ingredients without an HEB product go on by name. Either one saves the plan.
   **Change** on a line searches HEB, so you can pick a different product (it's kept
   for future plans) or mark that you already have the ingredient this week. It also
   sets quantities: how much one package holds, in the recipe's units if you like

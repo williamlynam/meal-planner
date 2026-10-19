@@ -334,3 +334,51 @@ def test_reads_a_pasted_recipe():
         web_recipe.text_recipe("Soup", ["", "  "])
     a = web_recipe.text_recipe("Soup", ["1 leek"])
     assert a["id"].startswith("web-text-") and a == web_recipe.text_recipe("Soup", [" 1 leek ", ""])
+
+
+def test_heb_list_replaces_same_name_and_adds_by_name(monkeypatch):
+    from mealagent.sources import heb_lists
+    sent = []
+
+    def fake(op, variables, field):
+        sent.append((op, variables))
+        return {"getShoppingListsV2": {"lists": [{"id": "old", "name": "Week of Oct 19"},
+                                                  {"id": "keep", "name": "g"}]},
+                "createShoppingList": {"id": "new", "name": "Week of Oct 19"},
+                "deleteShoppingLists": {"lists": [{"id": "keep"}]},
+                "addToShoppingListV2Minimal": {"id": "new", "itemPage": {"items": [{"id": 1}, {"id": 2}]}},
+                }[op]
+
+    monkeypatch.setattr(heb_lists, "_call", fake)
+    r = heb_lists.make("Week of Oct 19", [{"product_id": "42", "name": "cilantro", "quantity": 2},
+                                          {"product_id": None, "name": "anchovies", "quantity": 1}], "639")
+    assert r == {"id": "new", "name": "Week of Oct 19", "items": 2, "replaced": True}
+    ops = [op for op, _ in sent]
+    assert ops == ["getShoppingListsV2", "deleteShoppingLists", "createShoppingList", "addToShoppingListV2Minimal"]
+    assert sent[1][1] == {"input": {"ids": ["old"]}}                         # only the same-named list
+    assert sent[3][1]["input"]["listItems"] == [
+        {"item": {"productId": "42"}, "quantityOrWeight": {"quantity": 2}},
+        {"item": {"genericName": "anchovies"}, "quantityOrWeight": {"quantity": 1}}]
+
+
+def test_heb_list_errors_are_raised(monkeypatch):
+    import httpx
+
+    from mealagent.sources import heb_lists, heb_session
+    monkeypatch.setattr(heb_session, "load", lambda: {"cookies": [
+        {"name": "sat", "domain": ".heb.com", "expires": -1, "value": "x"}]})
+
+    class Res:
+        def __init__(self, data):
+            self.data = data
+
+        def json(self):
+            return self.data
+
+    replies = iter([{"errors": [{"message": "Cannot query field x"}]},
+                    {"data": {"createShoppingListV2": {"code": "DUPLICATE", "message": "Name taken", "title": "t"}}}])
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: Res(next(replies)))
+    with pytest.raises(heb_lists.ToolError, match="Cannot query field"):
+        heb_lists.lists()
+    with pytest.raises(heb_lists.ToolError, match="Name taken"):
+        heb_lists.create("x", "639")

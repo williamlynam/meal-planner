@@ -573,3 +573,32 @@ def test_app_icon(client):
     ico = client.get("/favicon.ico")
     assert ico.headers["content-type"] == "image/x-icon" and ico.content[:4] == b"\x00\x00\x01\x00"
     assert 'rel="icon"' in client.get("/").text
+
+
+def test_add_plan_to_an_heb_list(client, conn, monkeypatch):
+    from mealagent import learn
+    from mealagent.sources import heb_lists
+    made = []
+    monkeypatch.setattr(heb_lists, "make", lambda name, items, store: made.append((name, items)) or {
+        "id": "L1", "name": name, "items": len(items), "replaced": False})
+    p = client.post("/api/plans", json={"k": 2, "include": ["1", "3"]}).json()   # cilantro has a product, bread doesn't
+    preview = client.get(f"/api/plans/{p['id']}/list").json()
+    assert preview["name"].startswith("Week of ")
+    assert [(i["item"], i["product_id"]) for i in preview["items"]] == [("bread", None), ("cilantro", "42")]
+    assert client.post(f"/api/plans/{p['id']}/list", json={}).status_code == 400 and not made
+
+    r = client.post(f"/api/plans/{p['id']}/list", json={"confirm": True}).json()
+    assert r["items"] == 2 and made[0][1][1] == {"product_id": "42", "name": "cilantro", "quantity": 1}
+    plan = client.get(f"/api/plans/{p['id']}").json()
+    assert plan["status"] == "ordered" and plan["ordered_via"] == "list"
+    assert [h["id"] for h in client.get("/api/plans/history").json()] == [p["id"]]
+    assert set(learn.last_cooked(conn)) == {"1", "3"}
+
+    def broken(*a):
+        raise heb_lists.ToolError("createShoppingList failed: nope")
+
+    q = client.post("/api/plans", json={"k": 2}).json()
+    monkeypatch.setattr(heb_lists, "make", broken)
+    r = client.post(f"/api/plans/{q['id']}/list", json={"confirm": True})
+    assert r.status_code == 502 and "Nothing was saved" in r.json()["error"]
+    assert client.get(f"/api/plans/{q['id']}").json()["status"] == "draft"

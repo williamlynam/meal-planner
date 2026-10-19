@@ -32,7 +32,7 @@ def last_cooked(conn) -> dict[str, datetime]:
     """{recipe: when you last ordered a plan with it}: that's when you cooked it."""
     return {r[0]: datetime.fromisoformat(r[1]).replace(tzinfo=timezone.utc) for r in conn.execute(
         """SELECT pr.recipe_id, MAX(p.created_at) FROM plan_recipe pr JOIN plan p ON p.id = pr.plan_id
-           WHERE p.status IN ('carted', 'done') GROUP BY pr.recipe_id""")}
+           WHERE p.status IN ('carted', 'listed', 'done') GROUP BY pr.recipe_id""")}
 
 
 def rate(conn, recipe_id: str, stars: int, again: bool | None = None) -> None:
