@@ -80,7 +80,8 @@ opens the planner at http://127.0.0.1:8765. It runs only on your computer.
   **Add to HEB list…** instead makes an HEB shopping list named for the week
   ("Week of Oct 19") with every item and quantity, replacing a list of that name;
   ingredients without an HEB product go on by name. Either one saves the plan.
-  **Change** on a line searches HEB, so you can pick a different product (it's kept
+  Optional ingredients ("for serving", "garnish") are on the list too, marked
+  *optional*. **Change** on a line searches HEB, so you can pick a different product (it's kept
   for future plans) or mark that you already have the ingredient this week. It also
   sets quantities: how much one package holds, in the recipe's units if you like
   (one garlic bulb is about 5 cloves, so 10 cloves buys 2 bulbs; kept for future
@@ -165,7 +166,7 @@ Tune the weights with `--waste-weight` and `--cost-weight`. Preference comes fro
 | `schema.sql`, `db.py` | recipes, parsed ingredients, parse cache, SKU prefs, pantry, plans, cook log, cart events |
 | `llm.py` | the model behind parsing and product picks: Ollama (local) or Claude |
 | `normalize.py` | the model parses ingredient lines in batches; results are cached; regex fallback |
-| `units.py` | g / ml / count canonical units, densities for cup→weight conversion |
+| `units.py` | g / ml / count canonical units; rough densities so cups convert to package weights (by name, by kind of ingredient, else asked of the model once) |
 | `optimizer.py` | recipe-set selection and shopping list math |
 | `learn.py` | preferences from ratings and tags; SKU confidence; auto-staples |
 | `sources/` | MCP client plus NYT and HEB adapters |

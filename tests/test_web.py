@@ -602,3 +602,15 @@ def test_add_plan_to_an_heb_list(client, conn, monkeypatch):
     r = client.post(f"/api/plans/{q['id']}/list", json={"confirm": True})
     assert r.status_code == 502 and "Nothing was saved" in r.json()["error"]
     assert client.get(f"/api/plans/{q['id']}").json()["status"] == "draft"
+
+
+def test_links_open_in_the_default_browser(client, monkeypatch):
+    import webbrowser
+    opened = []
+    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url) or True)
+    assert client.post("/api/open", json={"url": "https://www.heb.com/cart"}).json() == {"ok": True}
+    for bad in ("file:///C:/Windows/notepad.exe", "javascript:alert(1)", "", "https://"):
+        assert client.post("/api/open", json={"url": bad}).status_code == 400
+    assert client.post("/api/open", json={"url": "https://x.com"},
+                       headers={"Origin": "https://evil.example"}).status_code == 403
+    assert opened == ["https://www.heb.com/cart"]

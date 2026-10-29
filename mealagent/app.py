@@ -48,7 +48,9 @@ def open_window(url: str) -> int | None:
     already_open = (WINDOW_PROFILE / "lockfile").exists() or (WINDOW_PROFILE / "SingletonLock").exists()
     port = _free_port()
     WINDOW_PROFILE.mkdir(parents=True, exist_ok=True)
-    subprocess.Popen([_browser_exe(), f"--app={url}", f"--user-data-dir={WINDOW_PROFILE}",
+    # ?app=1 tells the page it's in the app window, so it sends links to your
+    # default browser instead of opening them in this Edge window.
+    subprocess.Popen([_browser_exe(), f"--app={url}/?app=1", f"--user-data-dir={WINDOW_PROFILE}",
                       f"--remote-debugging-port={port}", "--no-first-run",
                       "--no-default-browser-check", "--window-size=1280,900"])
     return None if already_open else port

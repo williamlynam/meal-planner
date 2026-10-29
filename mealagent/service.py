@@ -190,6 +190,30 @@ def match(conn, missing: dict[str, LineItem],
                      units.canon(pick["pkg_unit"]), pick["price"]))
                 conn.commit()
             on_item(l.item, pick, None)
+    fill_densities(conn)
+
+
+def fill_densities(conn, use_llm: bool = True) -> list[str]:
+    """Ask the model, once each, for rough densities the planner still lacks where a
+    recipe measures by volume and its product is sold by weight (or the reverse),
+    so those lines count packages instead of buying one. Returns the items learned."""
+    from . import normalize
+    packages, pantry, staples = (catalog.load_packages(conn), catalog.load_pantry(conn),
+                                 catalog.load_staples(conn))
+    stuck = sorted({l.item for r in catalog.load_recipes(conn)
+                    for l in shopping_list([r], packages, pantry, staples)
+                    if l.note.startswith(("recipe uses ml, package sold in g",
+                                          "recipe uses g, package sold in ml"))
+                    and units.density(l.item) is None})
+    learned = []
+    for item in stuck if use_llm else []:
+        d = normalize.guess_density(item)
+        if d:
+            conn.execute("INSERT OR REPLACE INTO density (item, g_per_ml) VALUES (?, ?)", (item, d))
+            conn.commit()
+            learned.append(item)
+    catalog.load_densities(conn)
+    return learned
 
 
 def cart_items(conn, p: Plan) -> tuple[list[tuple[LineItem, dict]], list[LineItem]]:

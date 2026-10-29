@@ -85,6 +85,24 @@ def _is_staple(item: str | None) -> bool:
     return bool(item) and all(part in _STAPLES for part in re.split(r"\s+(?:and|or)\s+", item))
 
 
+DENSITY_SYSTEM = """You estimate kitchen measurements. For the ingredient given, as a
+recipe would measure it (chopped, grated or as sold), say roughly how many grams one
+US cup of it weighs. Return ONLY JSON: {"grams_per_cup": <number>}"""
+DENSITY_SCHEMA = {"type": "object", "required": ["grams_per_cup"],
+                  "properties": {"grams_per_cup": {"type": "number"}}}
+
+
+def guess_density(item: str) -> float | None:
+    """Rough grams per milliliter from the model, or None if its answer isn't usable.
+    Answers outside 10-500 g a cup (lighter than chips, heavier than honey) are refused."""
+    try:
+        reply = json.loads(llm.complete(DENSITY_SYSTEM, item, max_tokens=60, json_mode=DENSITY_SCHEMA))
+        grams = float(reply["grams_per_cup"])
+    except (ValueError, KeyError, TypeError):
+        return None
+    return round(grams / units.VOLUME["cup"], 3) if 10 <= grams <= 500 else None
+
+
 def _tidy(raw: str, p: dict) -> dict:
     """Fix what models get wrong in ways that cost money: odd units and staple guesses."""
     p["raw"] = raw

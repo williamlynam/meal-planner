@@ -13,3 +13,5 @@ def no_browser_or_network(monkeypatch):
         raise RuntimeError("tests don't open pages")
 
     monkeypatch.setattr(heb_session, "page_html", no_page)
+    from mealagent import units
+    monkeypatch.setattr(units, "LEARNED", {})            # densities the model gave, per test

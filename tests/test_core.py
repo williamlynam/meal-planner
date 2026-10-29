@@ -214,3 +214,50 @@ def test_match_all_sizes_for_one_recipe(monkeypatch):
         "price": 7.0, "reason": ""})
     assert CliRunner().invoke(cli.app, ["match", "--all"]).exit_code == 0
     assert asked == [("chicken thigh", "907 g")]           # one recipe's 2 lb, asked once
+
+
+def test_optional_ingredients_are_bought_and_marked():
+    a = R("a", "A", [I("lemon", 1, "ea", optional=True), I("parsley", 1, "bunch", optional=True),
+                     I("salt", 1, "tsp", optional=True)])
+    b = R("b", "B", [I("lemon", 1, "ea")])
+    lines = {l.item: l for l in shopping_list([a, b], {"lemon": P(1, "ea", 0.5)}, {}, {"salt"})}
+    assert set(lines) == {"lemon", "parsley"}                    # staples still stay off
+    assert lines["parsley"].optional and lines["parsley"].packages == 1
+    assert not lines["lemon"].optional and lines["lemon"].packages == 2   # one recipe needs it
+
+
+@pytest.mark.parametrize("item,d", [
+    ("basmati rice", 0.78), ("light brown sugar", 0.93), ("white miso", 1.15),
+    ("panko bread crumbs", 0.25), ("ground cardamom", 0.5), ("fresh dill", 0.15),
+    ("baby spinach", 0.12), ("worcestershire sauce", 1.0), ("canned diced tomatoes", 1.0),
+    ("shredded monterey jack or mexican blend cheese", 0.45), ("caraway seeds", 0.55),
+    ("chicken thigh", None),
+])
+def test_rough_densities(item, d):
+    assert units.density(item) == d
+
+
+def test_cups_count_packages_sold_by_weight():
+    # 2 cups (473 ml) of basmati rice from a 2 lb bag (about 1163 ml of rice): one bag,
+    # counted, not "assume 1 package"; the leftover is in the recipe's unit.
+    line = shopping_list([R("a", "A", [I("basmati rice", 2, "cup")])],
+                         {"basmati rice": P(2, "lb", 3.62)}, {}, set())[0]
+    assert line.packages == 1 and line.note == "" and line.leftover == pytest.approx(1163.1 - 473.2, abs=1)
+
+
+def test_model_density_for_the_rest(monkeypatch):
+    from mealagent import llm, service
+    conn = db.connect(":memory:")
+    db.upsert_recipe(conn, {"id": "1", "title": "Dessert"})
+    db.set_ingredients(conn, "1", [{"raw": "1 cup dulce de leche", "item": "dulce de leche", "qty": 1, "unit": "cup"},
+                                   {"raw": "1 cup basmati rice", "item": "basmati rice", "qty": 1, "unit": "cup"}])
+    conn.executemany("INSERT INTO sku_pref (item, product_id, name, pkg_qty, pkg_unit, price) VALUES (?,?,?,?,?,?)",
+                     [("dulce de leche", "1", "Dulce, 13.4 oz", 13.4, "oz", 3.0), ("basmati rice", "2", "Rice", 2, "lb", 3.6)])
+    conn.commit()
+    asked = []
+    monkeypatch.setattr(llm, "complete", lambda s, item, **k: asked.append(item) or '{"grams_per_cup": 300}')
+    assert service.fill_densities(conn) == ["dulce de leche"]               # rice needed no asking
+    assert asked == ["dulce de leche"] and units.density("dulce de leche") == pytest.approx(1.268, abs=0.001)
+    assert service.fill_densities(conn) == [] and asked == ["dulce de leche"]   # asked once
+    monkeypatch.setattr(llm, "complete", lambda *a, **k: '{"grams_per_cup": 5000}')
+    assert normalize.guess_density("x") is None                             # nonsense refused

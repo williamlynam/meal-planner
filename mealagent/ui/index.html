@@ -118,6 +118,8 @@
   .row .item { font-weight: 700; }
   .shared { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 99px;
             background: var(--good-soft); color: var(--good); margin-left: 6px; vertical-align: 1px; }
+  .opt { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 99px;
+         background: var(--soft-2); color: var(--muted); margin-left: 6px; vertical-align: 1px; }
   .product a { text-decoration: none; }
   .product a:hover { text-decoration: underline; }
   .ext { font-size: 11px; color: var(--muted); }
@@ -549,6 +551,19 @@ const money = (v) => v == null ? "" : "$" + Number(v).toFixed(2);
 const ext = (url, text, cls = "") => url
   ? `<a class="${cls}" href="${esc(url)}" target="_blank" rel="noopener">${esc(text)}</a>` : esc(text);
 
+// In the desktop app's window (Edge in app mode) links would open in Edge; send
+// them to the planner, which opens them in your default browser instead.
+const IN_APP = new URLSearchParams(location.search).has("app");
+function openOutside(ev) {
+  const a = ev.target.closest("a[href]");
+  if (!IN_APP || !a || !/^https?:/.test(a.href) || new URL(a.href).host === location.host) return;
+  if (ev.type === "auxclick" && ev.button !== 1) return;      // middle-click opens too
+  ev.preventDefault();
+  api("/api/open", {url: a.href}).catch((e) => toast(e.message));
+}
+document.addEventListener("click", openOutside, true);
+document.addEventListener("auxclick", openOutside, true);
+
 let plan = null;
 const locked = new Set();     // recipe ids kept when swapping or making a new plan
 const swappedOut = new Set(); // recipe ids not to suggest again this session
@@ -803,7 +818,7 @@ function renderPlan() {
   $("#not-buying").innerHTML = skip.length ? "Not buying: " + skip.map((n) => `${esc(n.item)} <span class="note">(${esc(n.why)})</span>`).join(" · ") : "";
   $("#lines").innerHTML = buying.map((l) => `
     <div class="row">
-      <div><span class="item">${esc(l.item)}</span>${l.used_by.length > 1 ? `<span class="shared">${l.used_by.length} recipes</span>` : ""}
+      <div><span class="item">${esc(l.item)}</span>${l.used_by.length > 1 ? `<span class="shared">${l.used_by.length} recipes</span>` : ""}${l.optional ? `<span class="opt" title="Every recipe marks it optional (for serving, garnish). Change → Buy 0 drops it.">optional</span>` : ""}
         <div class="note">${esc(l.used_by.join(", "))}</div></div>
       <div class="hide-sm">${esc(l.need)}${l.on_hand ? `<div class="note">have ${esc(l.on_hand)}</div>` : ""}${l.leftover ? `<div class="note">${esc(l.leftover)} left over</div>` : ""}</div>
       <div class="num">${l.buy}</div>

@@ -58,7 +58,7 @@ def _plan_json(conn, plan_id: int, p) -> dict:
             "price": sp["price"] if sp else None, "cost": l.cost,
             "leftover": service.amount(l.leftover, l.base_unit) if l.leftover > 1e-6 else "",
             "waste": round(l.waste_frac, 2), "used_by": l.used_by, "note": l.note,
-            "recipe_unit": l.base_unit, "your_count": l.note == "your count",
+            "recipe_unit": l.base_unit, "your_count": l.note == "your count", "optional": l.optional,
             "pkg_qty": sp["pkg_qty"] if sp else None, "pkg_unit": sp["pkg_unit"] if sp else None,
             # The package is sold in units the recipe can't be converted to, so the
             # planner assumed one package; setting its size fixes that.
@@ -121,6 +121,18 @@ def icon(request: Request) -> Response:
     data = resources.files("mealagent").joinpath(f"ui/{name}").read_bytes()
     return Response(data, media_type="image/x-icon" if name.endswith(".ico") else "image/png",
                     headers={"Cache-Control": "max-age=86400"})
+
+
+async def open_link(request: Request) -> Response:
+    """Open a web page in your default browser (the app window is Edge, whatever
+    your default is). Only http(s) links, and like every write, only from this page."""
+    import webbrowser
+    from urllib.parse import urlparse
+    url = str((await _body(request)).get("url") or "")
+    if urlparse(url).scheme not in ("http", "https") or not urlparse(url).netloc:
+        return _error(400, "only web links open this way")
+    await run_in_threadpool(webbrowser.open, url)
+    return JSONResponse({"ok": True})
 
 
 def version(request: Request) -> Response:
@@ -608,6 +620,7 @@ def create_app(port: int):
         Route("/", index),
         Route("/icon.png", icon),
         Route("/api/version", version),
+        Route("/api/open", open_link, methods=["POST"]),
         Route("/favicon.ico", icon),
         Route("/api/plans/latest", latest),
         Route("/api/plans", new_plan, methods=["POST"]),

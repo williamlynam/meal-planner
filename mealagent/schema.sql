@@ -119,3 +119,11 @@ CREATE TABLE IF NOT EXISTS rating (
   again      INTEGER,                      -- would make it again
   rated_at   TEXT DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Rough grams per milliliter the model gave for ingredients the planner had no
+-- density for (units.KINDS covers most), so cups can be counted against packages
+-- sold by weight. Asked once per ingredient.
+CREATE TABLE IF NOT EXISTS density (
+  item      TEXT PRIMARY KEY,
+  g_per_ml  REAL NOT NULL
+);

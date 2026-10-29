@@ -71,6 +71,7 @@ class LineItem:
     cost: float | None
     used_by: list[str]
     note: str = ""
+    optional: bool = False  # every recipe using it marks it optional ("for serving", "garnish")
 
 
 @dataclass
@@ -88,25 +89,27 @@ class Plan:
         return sum(l.waste_frac for l in self.lines)
 
 
-def requirements(recipes: list[Recipe], staples: set[str]) -> dict[tuple[str, str], tuple[float, list[str]]]:
-    """Sum quantities per (item, base_unit) across recipes, skipping optionals and staples."""
-    need: dict[tuple[str, str], list] = defaultdict(lambda: [0.0, []])
+def requirements(recipes: list[Recipe], staples: set[str]) -> dict[tuple[str, str], tuple[float, list[str], bool]]:
+    """Sum quantities per (item, base_unit) across recipes, skipping staples:
+    {(item, base): (amount, recipes using it, whether every use is optional)}."""
+    need: dict[tuple[str, str], list] = defaultdict(lambda: [0.0, [], True])
     for r in recipes:
         for ing in r.ingredients:
-            if ing.optional or not ing.item or ing.item in staples:
+            if not ing.item or ing.item in staples:
                 continue
             amt, base = units.to_base(ing.qty if ing.qty is not None else 1, ing.unit)
             slot = need[(ing.item, base)]
             slot[0] += amt
+            slot[2] = slot[2] and ing.optional
             if r.title not in slot[1]:
                 slot[1].append(r.title)
-    return {k: (v[0], v[1]) for k, v in need.items()}
+    return {k: (v[0], v[1], v[2]) for k, v in need.items()}
 
 
 def shopping_list(recipes, packages: dict[str, Package], pantry: dict[str, tuple[float, str]],
                   staples: set[str]) -> list[LineItem]:
     lines = []
-    for (item, base), (amt, used_by) in sorted(requirements(recipes, staples).items()):
+    for (item, base), (amt, used_by, optional) in sorted(requirements(recipes, staples).items()):
         have = 0.0
         if item in pantry:
             if pantry[item][0] is None:                  # "I have enough" (no amount given)
@@ -118,25 +121,27 @@ def shopping_list(recipes, packages: dict[str, Package], pantry: dict[str, tuple
         short = max(0.0, amt - have)
         pkg = packages.get(item)
         if short == 0:
-            lines.append(LineItem(item, amt, base, have, 0, have - amt, 0.0, 0.0, used_by))
+            lines.append(LineItem(item, amt, base, have, 0, have - amt, 0.0, 0.0, used_by,
+                                  optional=optional))
             continue
         if pkg is None:
             lines.append(LineItem(item, amt, base, have, 1, 0.0, 0.0, None, used_by,
-                                  note="no package size yet: assuming 1"))
+                                  note="no package size yet: assuming 1", optional=optional))
             continue
         pkg_amt, pkg_base = units.to_base(pkg.qty, pkg.unit)
         if pkg_base != base:
             converted = units.convert(pkg_amt, pkg_base, base, item)
             if converted is None:
                 lines.append(LineItem(item, amt, base, have, 1, 0.0, 0.0, pkg.price, used_by,
-                                      note=f"recipe uses {base}, package sold in {pkg_base}: assuming 1"))
+                                      note=f"recipe uses {base}, package sold in {pkg_base}: assuming 1",
+                                      optional=optional))
                 continue
             pkg_amt = converted
         n = math.ceil(short / pkg_amt - 1e-9)
         leftover = n * pkg_amt - short
         waste = (leftover / pkg_amt) if pkg.perishable else 0.0
         cost = n * pkg.price if pkg.price is not None else None
-        lines.append(LineItem(item, amt, base, have, n, leftover, waste, cost, used_by))
+        lines.append(LineItem(item, amt, base, have, n, leftover, waste, cost, used_by, optional=optional))
     return lines
 
 

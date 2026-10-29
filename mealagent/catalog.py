@@ -29,11 +29,18 @@ def load_recipes(conn, max_minutes: int | None = None, saved_only: bool = False,
 
 
 def load_packages(conn) -> dict[str, Package]:
+    load_densities(conn)                                 # so cups can be counted against weights
     rows = conn.execute(
         """SELECT s.*, COALESCE(i.perishable, 1) AS perishable
            FROM sku_pref s LEFT JOIN ingredient i USING(item)""")
     return {r["item"]: Package(r["pkg_qty"], r["pkg_unit"], r["price"], bool(r["perishable"]))
             for r in rows if r["pkg_qty"] is not None}
+
+
+def load_densities(conn) -> None:
+    """The model's rough densities for ingredients nothing else covers (units.density)."""
+    from . import units
+    units.LEARNED.update({r["item"]: r["g_per_ml"] for r in conn.execute("SELECT * FROM density")})
 
 
 def load_pantry(conn) -> dict[str, tuple[float | None, str]]:
