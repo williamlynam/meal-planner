@@ -11,6 +11,7 @@ dependencies = [
   "python-dotenv>=1.0",
   "starlette>=0.40",             # the local UI (`mealagent ui`)
   "uvicorn>=0.30",
+  "websockets>=13",              # shows the HEB window when running on a server
 ]
 
 [project.optional-dependencies]

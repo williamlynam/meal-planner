@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HEB window</title>
+<style>
+  html, body { margin: 0; height: 100%; }
+  body { display: flex; flex-direction: column; font: 14px/1.4 system-ui, sans-serif; color: #1f1f1f; background: #fff; }
+  #view { flex: 1; min-height: 0; overflow: hidden; background: #ddd; position: relative; }
+  #status { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 16px; }
+  form { display: flex; gap: 8px; padding: 8px 0 0; align-items: center; flex-wrap: wrap; }
+  input { flex: 1; min-width: 160px; min-height: 36px; border: 1px solid #bbb; border-radius: 8px; padding: 4px 10px; font: inherit; }
+  button { min-height: 36px; border: 1px solid #bbb; border-radius: 8px; background: #fff; font: inherit; padding: 4px 12px; cursor: pointer; }
+</style>
+<div id="view"><div id="status">Opening the HEB window…</div></div>
+<form>
+  <input type="password" id="text" autocomplete="off" aria-label="Text to type in the HEB window"
+         placeholder="Paste here to type it in the window">
+  <button>Type it</button>
+</form>
+<script type="module">
+import RFB from "/screen/novnc/core/rfb.js";
+const status = document.querySelector("#status");
+const ws = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/screen/ws`;
+let rfb = null, tries = 0;
+function connect() {
+  rfb = new RFB(document.querySelector("#view"), ws);
+  rfb.scaleViewport = true;
+  rfb.addEventListener("connect", () => { tries = 0; status.hidden = true; status.style.display = "none"; });
+  rfb.addEventListener("disconnect", () => {
+    rfb = null; status.style.display = "grid";
+    if (++tries < 5) { status.textContent = "Connecting to the HEB window…"; setTimeout(connect, 1500); }
+    else status.textContent = "Couldn't show the HEB window. Cancel and try again.";
+  });
+}
+connect();
+// Pasting doesn't reach the window by itself, so type the text there, key by key.
+document.querySelector("form").onsubmit = (ev) => {
+  ev.preventDefault();
+  const box = document.querySelector("#text");
+  if (!rfb || !box.value) return;
+  for (const ch of box.value) {
+    const cp = ch.codePointAt(0);
+    rfb.sendKey(cp < 0x100 ? cp : 0x01000000 | cp, null);
+  }
+  box.value = ""; rfb.focus();
+};
+</script>
+</html>

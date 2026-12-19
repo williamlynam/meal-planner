@@ -172,6 +172,10 @@
   /* Dialogs */
   dialog { border: 0; border-radius: 14px; background: #fff; color: var(--text); padding: 0;
            width: min(620px, calc(100vw - 32px)); box-shadow: 0 18px 60px rgba(0,0,0,.28); }
+  dialog.with-screen { width: min(1120px, calc(100vw - 24px)); }
+  dialog.with-screen .body { max-height: 80vh; }
+  .screen iframe { width: 100%; height: min(58vh, 760px); border: 1px solid var(--line); border-radius: 10px; }
+  .screen:empty { display: none; }
   dialog::backdrop { background: rgba(20,20,20,.45); }
   dialog .body { padding: 22px 22px 8px; max-height: 66vh; overflow: auto; }
   dialog .foot { display: flex; gap: 8px; justify-content: flex-end; padding: 14px 22px 20px; }
@@ -459,6 +463,7 @@
   <div class="body">
     <h3>Sign in to HEB</h3>
     <p>A browser window opened on H‑E‑B's sign-in page. Sign in there, then come back and press <b>I'm signed in</b>.</p>
+    <div class="screen"></div>
     <p class="note">This uses the meal planner's own browser profile, so it doesn't touch your usual browser. You stay signed in for weeks.</p>
     <p class="missing" id="login-error"></p>
   </div>
@@ -520,6 +525,7 @@
       <li>Then remove it again with the <b>−</b> button, so it isn't in your cart twice later.</li>
     </ol>
     <p>Then come back and press <b>Done</b>. The planner records how HEB's page adds to the cart and uses that from now on.</p>
+    <div class="screen"></div>
     <p class="missing" id="repair-error"></p>
   </div>
   <div class="foot">
@@ -574,6 +580,7 @@ async function api(path, body) {
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     const e = new Error((data && data.error) || res.statusText);
+    if (data && data.password) location.reload();   // the planner's own password, on a server
     e.status = res.status; e.repair = !!(data && data.repair); throw e;
   }
   return data;
@@ -626,11 +633,20 @@ function failure(e) {                       // an error message, with the button
   return esc(e.message) + (e.status === 401 || e.signIn ? " " + signInButton : "")
     + (e.repair ? " " + repairButton : "");
 }
+// On a server the HEB window is on the server's own screen, so show that in the dialog.
+async function openWindowDialog(dialog) {
+  const h = await api("/api/heb").catch(() => ({}));
+  dialog.classList.toggle("with-screen", !!h.screen);
+  dialog.querySelector(".screen").innerHTML = h.screen ? `<iframe src="/screen" title="HEB window"></iframe>` : "";
+  dialog.showModal();
+}
+for (const d of ["#login-dialog", "#repair-dialog"])
+  $(d).addEventListener("close", () => { $(d).querySelector(".screen").innerHTML = ""; });
 async function startSignIn() {
   $("#login-error").textContent = "";
   try { await api("/api/heb/login", {}); }
   catch (e) { if (e.status !== 409) { toast(e.message); return; } }   // 409: a window is already open
-  $("#login-dialog").showModal();
+  openWindowDialog($("#login-dialog"));
 }
 document.addEventListener("click", (ev) => { if (ev.target.closest("[data-sign-in]")) startSignIn(); });
 const cancelWindow = () => api("/api/heb/window/cancel", {}).catch(() => {});
@@ -655,7 +671,7 @@ async function startRepair() {
     const r = await api("/api/heb/repair", {plan_id: plan ? plan.id : null});
     $("#repair-item").textContent = r.item ? `showing ${r.item}` : "";
   } catch (e) { if (e.status !== 409) { toast(e.message); return; } }
-  $("#repair-dialog").showModal();
+  openWindowDialog($("#repair-dialog"));
 }
 document.addEventListener("click", (ev) => { if (ev.target.closest("[data-repair]")) startRepair(); });
 $("#repair-cancel").onclick = () => { $("#repair-dialog").close(); cancelWindow(); };

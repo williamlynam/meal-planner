@@ -18,19 +18,47 @@ MODEL = os.environ.get("MEALAGENT_MODEL") or DEFAULT_MODEL.get(PROVIDER, "")
 PARSE_BATCH = 1 if PROVIDER == "ollama" else 40
 
 
+class ModelError(RuntimeError):
+    """The model couldn't answer, in words that say what to fix."""
+
+
 def complete(system: str, user: str, max_tokens: int = 4096, json_mode: bool | dict = False) -> str:
-    """Return the model's text reply. json_mode asks Ollama to emit valid JSON only;
-    pass a JSON schema instead of True to make it follow that schema."""
+    """Return the model's text reply. Pass a JSON schema as json_mode to make the reply
+    follow it; True asks Ollama for any valid JSON (Claude gets that from the prompt).
+    max_tokens caps a local model only: Claude's cap also has to fit its thinking."""
     if PROVIDER == "ollama":
         return _ollama(system, user, max_tokens, json_mode)
     if PROVIDER != "anthropic":
         raise ValueError(f"MEALAGENT_LLM must be 'anthropic' or 'ollama', not {PROVIDER!r}")
+    return _claude(system, user, json_mode)
+
+
+def _claude(system: str, user: str, json_mode: bool | dict = False) -> str:
     import anthropic
 
-    msg = anthropic.Anthropic().messages.create(
-        model=MODEL, max_tokens=max_tokens, system=system,
-        messages=[{"role": "user", "content": user}])
-    return msg.content[0].text
+    # Reading an ingredient line or a product label is routine work, so low effort.
+    output: dict = {"effort": "low"}
+    if isinstance(json_mode, dict):
+        output["format"] = {"type": "json_schema", "schema": json_mode}
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        raise ModelError("Claude needs an API key: " + status()[1])
+    try:
+        msg = anthropic.Anthropic(timeout=120).messages.create(
+            model=MODEL, max_tokens=16000, system=system, output_config=output,
+            messages=[{"role": "user", "content": user}])
+    except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as e:
+        raise ModelError("Claude didn't accept the API key. Check ANTHROPIC_API_KEY.") from e
+    except anthropic.NotFoundError as e:
+        raise ModelError(f"Claude has no model called {MODEL}. Check MEALAGENT_MODEL.") from e
+    except anthropic.RateLimitError as e:
+        raise ModelError("Claude is limiting requests right now. Try again in a minute.") from e
+    except anthropic.APIStatusError as e:                # includes an empty credit balance
+        raise ModelError(f"Claude couldn't answer: {e.message}") from e
+    except anthropic.APIConnectionError as e:
+        raise ModelError("Couldn't reach Claude. Check the internet connection.") from e
+    if msg.stop_reason != "end_turn":                    # cut short or declined: not a full answer
+        raise ModelError(f"Claude stopped early ({msg.stop_reason}).")
+    return "".join(b.text for b in msg.content if b.type == "text")   # thinking blocks come first
 
 
 def _ollama(system: str, user: str, max_tokens: int, json_mode: bool | dict = False) -> str:

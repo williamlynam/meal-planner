@@ -160,7 +160,7 @@ def test_heb_choose_product_survives_bad_model_reply(monkeypatch):
     calls = []
     monkeypatch.setattr(llm, "complete", lambda *a, **kw: calls.append(kw) or "sorry")
     pick = heb.choose_product(s, "black beans", "1 can")
-    assert len(calls) == 2 and calls[0]["json_mode"] is True
+    assert len(calls) == 2 and calls[0]["json_mode"]
     assert pick["product_id"] == "10" and (pick["pkg_qty"], pick["pkg_unit"]) == (15.0, "oz")
 
     monkeypatch.setattr(llm, "complete", lambda *a, **kw: '{"index": 7, "pkg_qty": 1, "pkg_unit": "ea"}')
@@ -382,3 +382,82 @@ def test_heb_list_errors_are_raised(monkeypatch):
         heb_lists.lists()
     with pytest.raises(heb_lists.ToolError, match="Name taken"):
         heb_lists.create("x", "639")
+
+
+@pytest.fixture
+def claude(monkeypatch):
+    """Claude answered by a local stand-in, through the real SDK: (requests sent, reply to give)."""
+    import json
+
+    import anthropic
+    import httpx2
+
+    from mealagent import llm
+    sent, reply = [], {"status": 200, "stop_reason": "end_turn", "text": "{}"}
+
+    def answer(request):
+        sent.append(json.loads(request.content))
+        if reply["status"] != 200:
+            return httpx2.Response(reply["status"], json={"type": "error", "error": {
+                "type": "error", "message": "Your credit balance is too low"}})
+        return httpx2.Response(200, json={
+            "id": "m", "type": "message", "role": "assistant", "model": "x", "stop_sequence": None,
+            "stop_reason": reply["stop_reason"], "usage": {"input_tokens": 1, "output_tokens": 1},
+            "content": [{"type": "thinking", "thinking": "", "signature": "s"},
+                        {"type": "text", "text": reply["text"]}]})
+
+    real = anthropic.Anthropic
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: real(
+        max_retries=0, http_client=httpx2.Client(transport=httpx2.MockTransport(answer)), **kw))
+    monkeypatch.setattr(llm, "PROVIDER", "anthropic")
+    monkeypatch.setattr(llm, "MODEL", "claude-sonnet-5-5")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    return sent, reply
+
+
+def test_claude_parses_many_lines_at_once(claude):
+    import json
+
+    from mealagent import normalize
+    sent, reply = claude
+    line = {"item": "Cumin", "qty": 2, "unit": "tsp", "optional": False, "perishable": False, "staple": True}
+    reply["text"] = json.dumps({"lines": [line, {**line, "item": "Salt"}]})
+    out = normalize._parse_with_llm(["2 tsp cumin", "2 tsp salt"])
+    assert [(p["item"], p["staple"]) for p in out] == [("cumin", False), ("salt", True)]
+    assert len(sent) == 1 and sent[0]["output_config"]["format"]["schema"] == normalize.LINES_SCHEMA
+    assert "Return ONLY" not in sent[0]["system"]
+
+
+def test_claude_schemas_are_closed():
+    """Claude refuses a schema whose objects allow other keys."""
+    from mealagent import normalize
+
+    def objects(s):
+        if isinstance(s, dict):
+            if s.get("type") == "object":
+                yield s
+            for v in s.values():
+                yield from objects(v)
+
+    for schema in (normalize.LINES_SCHEMA, normalize.DENSITY_SCHEMA, heb.PICK_SCHEMA):
+        for o in objects(schema):
+            assert o["additionalProperties"] is False and set(o["required"]) == set(o["properties"])
+
+
+def test_claude_problems_are_said_in_words(claude, monkeypatch):
+    from mealagent import db, llm, normalize
+    sent, reply = claude
+    for status, words in ((401, "API key"), (404, "MEALAGENT_MODEL"), (429, "limiting"), (400, "credit balance")):
+        reply["status"] = status
+        with pytest.raises(llm.ModelError, match=words):
+            llm.complete("s", "u")
+    reply.update(status=200, stop_reason="max_tokens")
+    with pytest.raises(llm.ModelError, match="stopped early"):
+        llm.complete("s", "u")
+
+    # a recipe added meanwhile is read roughly, says so, and isn't cached that way
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    conn, notes = db.connect(":memory:"), []
+    assert normalize.parse_lines(conn, ["2 limes"], on_error=notes.append)[0]["item"] == "lime"
+    assert "API key" in notes[0]
+    assert conn.execute("SELECT COUNT(*) FROM parse_cache").fetchone()[0] == 0

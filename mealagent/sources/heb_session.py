@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import time
@@ -75,8 +77,26 @@ def _close_leftovers(offscreen_only: bool, profile: Path = PROFILE) -> None:
         for pid in out.split():
             subprocess.run(["taskkill", "/T", "/F", "/PID", pid], capture_output=True, **_NO_WINDOW)
     else:
-        subprocess.run(["pkill", "-f", f"--user-data-dir={profile}.*{marker}"], capture_output=True)
+        for pid, _ in _running_on(profile, marker):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
     time.sleep(1)                                        # let it release the profile
+    if os.name != "nt" and not _running_on(profile):
+        # Chrome marks a profile in use with a link naming the computer. A killed browser
+        # leaves it behind, and a rebuilt container has a new name, so Chrome would refuse
+        # the profile as "in use by another computer".
+        for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+            (profile / name).unlink(missing_ok=True)
+
+
+def _running_on(profile: Path, marker: str = "") -> list[tuple[int, str]]:
+    """Linux/macOS: (pid, command line) of the browsers running on this profile."""
+    out = subprocess.run(["ps", "-wweo", "pid=,args="], capture_output=True, text=True).stdout
+    rows = [line.strip().partition(" ") for line in out.splitlines()]
+    return [(int(pid), args) for pid, _, args in rows
+            if f"--user-data-dir={profile} " in args + " " and marker in args and "--type=" not in args]
 
 
 @contextmanager
@@ -87,9 +107,12 @@ def _browser(url: str, offscreen: bool, profile: Path = PROFILE):
     _close_leftovers(offscreen_only=offscreen, profile=profile)
     port = _free_port()
     args = [_browser_exe(), f"--user-data-dir={profile}", f"--remote-debugging-port={port}",
-            "--no-first-run", "--no-default-browser-check", url]
+            "--no-first-run", "--no-default-browser-check",
+            *shlex.split(os.environ.get("HEB_BROWSER_ARGS", "")), url]
     if offscreen:
         args[1:1] = ["--window-position=-32000,-32000", "--window-size=800,600"]
+    elif os.environ.get("MEALAGENT_VNC_PORT"):
+        args[1:1] = ["--start-maximized"]                # fill the server's virtual screen
     profile.mkdir(parents=True, exist_ok=True)
     proc = subprocess.Popen(args)
     endpoint = f"http://127.0.0.1:{port}"

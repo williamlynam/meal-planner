@@ -42,6 +42,11 @@ product name or size field (e.g. "15 oz can" -> 1 can; "1 lb bag" -> 1 lb;
 If no product is this ingredient (a different food, not just another brand or
 size), return {"index": -1, "reason": <short>}."""
 
+PICK_SCHEMA = {"type": "object", "additionalProperties": False,
+               "required": ["index", "pkg_qty", "pkg_unit", "reason"],
+               "properties": {"index": {"type": "integer"}, "pkg_qty": {"type": ["number", "null"]},
+                              "pkg_unit": {"type": ["string", "null"]}, "reason": {"type": "string"}}}
+
 
 def _renew() -> None:
     """Renew HEB's bot token in your browser if it's about to expire. It only lasts
@@ -157,8 +162,9 @@ def choose_product(srv: MCPServer, item: str, need_desc: str, recipe_line: str =
     prompt = json.dumps({"ingredient": item, "recipe_line": recipe_line, "needed": need_desc,
                          "products": slim})
     pick = None
+    reply_as = True if llm.PROVIDER == "ollama" else PICK_SCHEMA
     for _ in range(2):
-        pick = _parse_pick(llm.complete(PICK_SYSTEM, prompt, max_tokens=500, json_mode=True),
+        pick = _parse_pick(llm.complete(PICK_SYSTEM, prompt, max_tokens=500, json_mode=reply_as),
                            len(products))
         if pick:
             break

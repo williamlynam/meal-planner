@@ -459,10 +459,13 @@ def suggest_covers(conn, item: str) -> list[str]:
 
 # ---- Adding recipes ----
 
-def _save_recipe(conn, r: dict, use_llm: bool = True) -> int:
+def _save_recipe(conn, r: dict, use_llm: bool = True,
+                 on_note: Callable[[str], None] = lambda text: None) -> int:
     from . import db, normalize
     db.upsert_recipe(conn, r, saved=True)
-    parsed = normalize.parse_lines(conn, r["ingredient_lines"], use_llm=use_llm)
+    parsed = normalize.parse_lines(
+        conn, r["ingredient_lines"], use_llm=use_llm, on_error=lambda why: on_note(
+            f"Read {r['title']}'s ingredients without the model, so check them. {why}"))
     db.set_ingredients(conn, r["id"], parsed)
     conn.commit()
     return len(parsed)
@@ -490,7 +493,7 @@ def sync_nyt(conn, pages: int = 50, refresh: bool = False, use_llm: bool = True,
         for item in todo:
             r = nyt.get(s, str(item.get("id") or item.get("recipe_id")))
             r["image"] = r.get("image") or _photo(r.get("url"))
-            on_recipe(r["title"], _save_recipe(conn, r, use_llm))
+            on_recipe(r["title"], _save_recipe(conn, r, use_llm, on_note))
         # Saved on NYT again after being unsaved: back in the library (parsed already).
         conn.executemany("UPDATE recipe SET removed = 0 WHERE removed = 2 AND id = ?",
                          [(i,) for i in ids])
@@ -526,12 +529,13 @@ def _photo(url: str | None, browser: bool = False) -> str | None:
 
 
 def import_text(conn, title: str, ingredient_lines: list[str], total_minutes: int | None = None,
-                servings: float | None = None) -> dict:
+                servings: float | None = None,
+                on_note: Callable[[str], None] = lambda text: None) -> dict:
     """Add a recipe you pasted (after checking what was read from it):
     {"id", "title", "ingredients"}. Raises web_recipe.NotARecipe without ingredients."""
     from .sources import web_recipe
     r = web_recipe.text_recipe(title, ingredient_lines, total_minutes, servings)
-    return {"id": r["id"], "title": r["title"], "ingredients": _save_recipe(conn, r)}
+    return {"id": r["id"], "title": r["title"], "ingredients": _save_recipe(conn, r, on_note=on_note)}
 
 
 def remove_recipe(conn, recipe_id: str, removed: bool = True) -> None:
@@ -541,7 +545,7 @@ def remove_recipe(conn, recipe_id: str, removed: bool = True) -> None:
     conn.commit()
 
 
-def import_recipe(conn, url: str) -> dict:
+def import_recipe(conn, url: str, on_note: Callable[[str], None] = lambda text: None) -> dict:
     """Add the recipe at a link to your library: {"id", "title", "ingredients"}.
     NYT Cooking links use your NYT subscription; other sites are read from the
     recipe data they embed (sources/web_recipe.py). Raises web_recipe.NotARecipe."""
@@ -553,4 +557,4 @@ def import_recipe(conn, url: str) -> dict:
         r["image"] = r.get("image") or _photo(r.get("url") or url)
     else:
         r = web_recipe.fetch(url)
-    return {"id": r["id"], "title": r["title"], "ingredients": _save_recipe(conn, r)}
+    return {"id": r["id"], "title": r["title"], "ingredients": _save_recipe(conn, r, on_note=on_note)}

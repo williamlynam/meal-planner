@@ -1,10 +1,13 @@
-"""The local UI: `mealagent ui` serves one page and a small JSON API on
-127.0.0.1, over the same functions the commands use (service.py).
+"""The UI: `mealagent ui` serves one page and a small JSON API on 127.0.0.1, over
+the same functions the commands use (service.py). `mealagent serve` offers the same
+to your network, behind a password (server.py).
 
 The server can add to your HEB cart, so it only takes requests from its own
 page: a Host header that isn't this server (DNS rebinding) or a write from
 another site's page (CSRF) is refused, and writes must be JSON, which a page on
 another site can't send here without the browser asking this server first.
+With a password, the server's address can be anything, so instead of a Host list
+every request needs the sign-in cookie, which a browser only sends to this server.
 """
 from __future__ import annotations
 
@@ -16,11 +19,12 @@ from importlib import resources
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
-from starlette.requests import Request
+from starlette.requests import HTTPConnection, Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
-from starlette.routing import Route
+from starlette.routing import Mount, Route, WebSocketRoute
+from starlette.staticfiles import StaticFiles
 
-from . import catalog, db, learn, service
+from . import catalog, db, learn, server, service
 from .sources import heb as heb_links
 
 def code_version() -> str:
@@ -116,6 +120,25 @@ def index(request: Request) -> Response:
     return HTMLResponse(resources.files("mealagent").joinpath("ui/index.html").read_text("utf-8"))
 
 
+def screen(request: Request) -> Response:
+    """The HEB window on the server's virtual screen, shown inside the page."""
+    return HTMLResponse(resources.files("mealagent").joinpath("ui/screen.html").read_text("utf-8"))
+
+
+async def signin(request: Request) -> Response:
+    """Trade the password for the cookie every other request needs."""
+    password = request.app.state.password
+    given = str((await _body(request)).get("password") or "")
+    if password and not await run_in_threadpool(server.password_ok, given, password):
+        return _error(403, "That's not the password.")
+    resp = JSONResponse({"ok": True})
+    if password:
+        https = (request.headers.get("x-forwarded-proto") or request.url.scheme) == "https"
+        resp.set_cookie(server.COOKIE, server.token(password), max_age=365 * 86400, httponly=True,
+                        samesite="lax", secure=https)
+    return resp
+
+
 def icon(request: Request) -> Response:
     name = "icon.ico" if request.url.path.endswith(".ico") else "icon.png"
     data = resources.files("mealagent").joinpath(f"ui/{name}").read_bytes()
@@ -128,6 +151,8 @@ async def open_link(request: Request) -> Response:
     your default is). Only http(s) links, and like every write, only from this page."""
     import webbrowser
     from urllib.parse import urlparse
+    if request.app.state.password:                       # a server: it has no browser of yours
+        return _error(400, "links open in your own browser here")
     url = str((await _body(request)).get("url") or "")
     if urlparse(url).scheme not in ("http", "https") or not urlparse(url).netloc:
         return _error(400, "only web links open this way")
@@ -234,7 +259,8 @@ async def start_import_text(request: Request) -> Response:
 
     def work(job):
         job["total"] = 1
-        r = service.import_text(db.connect(), str(b.get("title") or ""), lines, minutes, servings)
+        r = service.import_text(db.connect(), str(b.get("title") or ""), lines, minutes, servings,
+                                on_note=lambda text: job.setdefault("notes", []).append(text))
         job["items"].append({"item": r["title"], "detail": f"{r['ingredients']} ingredients",
                              "recipe_id": r["id"], "error": None})
 
@@ -312,8 +338,9 @@ async def start_sync(request: Request) -> Response:
                     {"item": title, "detail": f"{n} ingredients", "error": None}),
                 on_note=lambda text: job.setdefault("notes", []).append(text))
         except AuthRequired:
-            job["error"] = ("NYT Cooking needs you to sign in again. In a terminal, run "
-                            "`mealagent login nyt`.")
+            job["error"] = ("NYT Cooking needs you to sign in again. In a terminal, run `"
+                            + ("docker compose exec mealagent " if server.VNC_PORT else "")
+                            + "mealagent login nyt`.")
 
     return _start_job("NYT sync", work)
 
@@ -326,7 +353,8 @@ async def start_import(request: Request) -> Response:
 
     def work(job):
         job["total"] = 1
-        r = service.import_recipe(db.connect(), url)
+        r = service.import_recipe(
+            db.connect(), url, on_note=lambda text: job.setdefault("notes", []).append(text))
         job["items"].append({"item": r["title"], "detail": f"{r['ingredients']} ingredients",
                              "recipe_id": r["id"], "error": None})
 
@@ -419,7 +447,8 @@ def review(request: Request) -> Response:
 def heb_status(request: Request) -> Response:
     from .sources import heb_session
     return JSONResponse({**heb_session.status(), "window": WINDOW["state"], "kind": WINDOW["kind"],
-                         "error": WINDOW["error"], "found": WINDOW["found"]})
+                         "error": WINDOW["error"], "found": WINDOW["found"],
+                         "screen": bool(server.VNC_PORT)})
 
 
 def _run_window(kind: str, url: str | None) -> None:
@@ -601,23 +630,55 @@ async def pin_product(request: Request) -> Response:
     return JSONResponse({"ok": True})
 
 
-def create_app(port: int):
-    hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+async def screen_socket(ws) -> None:
+    """The virtual screen's data, only while an HEB window is open for you."""
+    await server.relay(ws, lambda: bool(server.VNC_PORT) and WINDOW["state"] == "waiting")
+
+
+# What a browser may fetch before you've given the password.
+OPEN_PATHS = {"/api/signin", "/api/version", "/icon.png", "/favicon.ico"}
+
+
+def create_app(port: int, password: str | None = None):
+    """The app, for this computer only, or for your network when there's a password."""
+    local = {f"127.0.0.1:{port}", f"localhost:{port}"}
 
     async def guard(scope, receive, send, app):
-        request = Request(scope)
-        if request.headers.get("host") not in hosts:
-            return await _error(403, "unknown host")(scope, receive, send)
-        if request.method != "GET":
-            origin = request.headers.get("origin")
-            if origin and origin.split("://", 1)[-1] not in hosts:
-                return await _error(403, "requests from other sites are refused")(scope, receive, send)
+        request = HTTPConnection(scope)
+        socket = scope["type"] == "websocket"
+
+        async def refuse(response):
+            if socket:
+                return await send({"type": "websocket.close", "code": 1008})
+            return await response(scope, receive, send)
+
+        host = request.headers.get("host")
+        if not password and host not in local:
+            return await refuse(_error(403, "unknown host"))
+        # A reverse proxy may pass on its own name for this server and put yours here.
+        hosts = {host, request.headers.get("x-forwarded-host")} if password else local
+        origin = request.headers.get("origin")
+        if socket or scope["method"] not in ("GET", "HEAD"):
+            if (origin or socket) and (origin or "").split("://", 1)[-1] not in hosts:
+                return await refuse(_error(403, "requests from other sites are refused"))
+        if password and scope["path"] not in OPEN_PATHS and not server.signed_in(
+                request.cookies.get(server.COOKIE), password):
+            if scope["path"] == "/" and not socket:
+                page = resources.files("mealagent").joinpath("ui/signin.html").read_text("utf-8")
+                return await refuse(HTMLResponse(page, headers={"Cache-Control": "no-store"}))
+            return await refuse(_error(403, "Sign in to the planner first.", password=True))
+        if not socket and scope["method"] not in ("GET", "HEAD"):
             if not request.headers.get("content-type", "").startswith("application/json"):
                 return await _error(415, "send JSON")(scope, receive, send)
         return await app(scope, receive, send)
 
     inner = Starlette(exception_handlers={Exception: _unexpected}, routes=[
         Route("/", index),
+        Route("/api/signin", signin, methods=["POST"]),
+        Route("/screen", screen),
+        WebSocketRoute("/screen/ws", screen_socket),
+        *([Mount("/screen/novnc", StaticFiles(directory=server.NOVNC, follow_symlink=True))]
+          if server.VNC_PORT else []),
         Route("/icon.png", icon),
         Route("/api/version", version),
         Route("/api/open", open_link, methods=["POST"]),
@@ -656,9 +717,10 @@ def create_app(port: int):
         Route("/api/recipes/read-text", read_text, methods=["POST"]),
         Route("/api/recipes/import-text", start_import_text, methods=["POST"]),
     ])
+    inner.state.password = password
 
     async def app(scope, receive, send):
-        if scope["type"] != "http":
+        if scope["type"] not in ("http", "websocket"):
             return await inner(scope, receive, send)
         return await guard(scope, receive, send, inner)
 

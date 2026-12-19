@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from fractions import Fraction
 
 from . import llm, units
@@ -31,10 +32,16 @@ Return ONLY a JSON array, same order and length as the input."""
 
 # For a local model: one line per request, held to this shape by Ollama.
 ONE_LINE = SYSTEM.split("Return ONLY")[0] + "The input is ONE line. Return ONLY its JSON object."
-LINE_SCHEMA = {"type": "object", "required": ["item", "qty", "unit", "optional", "perishable", "staple"],
+LINE_SCHEMA = {"type": "object", "additionalProperties": False,
+               "required": ["item", "qty", "unit", "optional", "perishable", "staple"],
                "properties": {"item": {"type": "string"}, "qty": {"type": ["number", "null"]},
                               "unit": {"type": ["string", "null"]}, "optional": {"type": "boolean"},
                               "perishable": {"type": "boolean"}, "staple": {"type": "boolean"}}}
+# For Claude: many lines per request, as one object holding the list.
+LINES_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["lines"],
+                "properties": {"lines": {"type": "array", "items": LINE_SCHEMA}}}
+MANY_LINES = (SYSTEM.split("Return ONLY")[0]
+              + 'Return {"lines": [...]} with one object per input line, in the same order.')
 
 _UNICODE_FRAC = {"½": "1/2", "⅓": "1/3", "⅔": "2/3", "¼": "1/4", "¾": "3/4",
                  "⅛": "1/8", "⅜": "3/8", "⅝": "5/8", "⅞": "7/8"}
@@ -88,7 +95,7 @@ def _is_staple(item: str | None) -> bool:
 DENSITY_SYSTEM = """You estimate kitchen measurements. For the ingredient given, as a
 recipe would measure it (chopped, grated or as sold), say roughly how many grams one
 US cup of it weighs. Return ONLY JSON: {"grams_per_cup": <number>}"""
-DENSITY_SCHEMA = {"type": "object", "required": ["grams_per_cup"],
+DENSITY_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["grams_per_cup"],
                   "properties": {"grams_per_cup": {"type": "number"}}}
 
 
@@ -98,7 +105,7 @@ def guess_density(item: str) -> float | None:
     try:
         reply = json.loads(llm.complete(DENSITY_SYSTEM, item, max_tokens=60, json_mode=DENSITY_SCHEMA))
         grams = float(reply["grams_per_cup"])
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, llm.ModelError):
         return None
     return round(grams / units.VOLUME["cup"], 3) if 10 <= grams <= 500 else None
 
@@ -121,10 +128,9 @@ def _tidy(raw: str, p: dict) -> dict:
         p["qty"] = float(p["qty"]) if p.get("qty") is not None else None
     except (TypeError, ValueError):
         p["qty"] = None
-    if llm.PROVIDER == "ollama":
-        # Small models call garlic and rice staples, which would leave them off the
-        # list. Use the fixed list; `review` learns the rest from your cart edits.
-        p["staple"] = _is_staple(p["item"])
+    # Models call garlic, rice and cumin staples, which would leave them off the list.
+    # Use the fixed list; `review` learns the rest from your cart edits.
+    p["staple"] = _is_staple(p["item"])
     return p
 
 
@@ -133,16 +139,16 @@ def _parse_with_llm(lines: list[str]) -> list[dict]:
         # JSON mode keeps a small model from writing out its reasoning instead of answering.
         return [_tidy(l, json.loads(llm.complete(ONE_LINE, l, max_tokens=300, json_mode=LINE_SCHEMA)))
                 for l in lines]
-    text = llm.complete(SYSTEM, json.dumps(lines)).strip()
-    text = text[text.find("["): text.rfind("]") + 1]
-    out = json.loads(text)
+    out = json.loads(llm.complete(MANY_LINES, json.dumps(lines), json_mode=LINES_SCHEMA))["lines"]
     if len(out) != len(lines):
         raise ValueError("parser returned a different number of lines")
     return [_tidy(raw, p) for raw, p in zip(lines, out)]
 
 
-def parse_lines(conn, lines: list[str], use_llm: bool = True, batch: int = llm.PARSE_BATCH) -> list[dict]:
-    """Parse lines, using the cache first, then the model, then the regex fallback."""
+def parse_lines(conn, lines: list[str], use_llm: bool = True, batch: int = llm.PARSE_BATCH,
+                on_error: Callable[[str], None] = lambda why: None) -> list[dict]:
+    """Parse lines, using the cache first, then the model, then the regex fallback.
+    on_error(why) is called when the model failed and the fallback was used."""
     cached = {r["raw"]: json.loads(r["json"]) for r in conn.execute(
         f"SELECT raw, json FROM parse_cache WHERE raw IN ({','.join('?' * len(lines))})",
         lines)} if lines else {}
@@ -152,10 +158,11 @@ def parse_lines(conn, lines: list[str], use_llm: bool = True, batch: int = llm.P
         keep = True
         try:
             parsed = _parse_with_llm(chunk) if use_llm else [parse_line_fallback(l) for l in chunk]
-        except Exception:
+        except Exception as e:
             # Model unavailable or gave bad output: use the rough parser for now, but
             # don't cache it, so the next sync retries these lines with the model.
             parsed, keep = [parse_line_fallback(l) for l in chunk], False
+            on_error(str(e))
         for p in parsed:
             cached[p["raw"]] = p
             if keep:

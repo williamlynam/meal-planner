@@ -113,7 +113,7 @@ def test_heb_sign_in_from_the_page(client, monkeypatch, finish, saved):
             break
         threading.Event().wait(0.05)
     assert client.get("/api/heb").json() == {"signed_in": saved, "window": "idle", "kind": "login",
-                                             "error": None, "found": []}
+                                             "error": None, "found": [], "screen": False}
 
 
 def test_sign_in_message_on_page_not_cli_hint(client, monkeypatch):

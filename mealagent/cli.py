@@ -341,6 +341,58 @@ def ui(port: int = 8765, browser: bool = typer.Option(True, help="open your brow
     uvicorn.run(create_app(port), host="127.0.0.1", port=port, log_level="warning")
 
 
+@app.command()
+def serve(host: str = "0.0.0.0", port: int = 8765):
+    """Serve the planner to your home network, behind MEALAGENT_PASSWORD (see README, Docker)."""
+    import os
+
+    import uvicorn
+
+    from . import llm
+    from .web import create_app
+    password = os.environ.get("MEALAGENT_PASSWORD", "")
+    if len(password) < 8:
+        con.print("[red]Set MEALAGENT_PASSWORD in .env (8 or more characters). Anyone who can "
+                  "open this page can use your HEB account.[/]")
+        raise typer.Exit(1)
+    ready, fix = llm.status()
+    if not ready:
+        con.print(f"[yellow]The model isn't ready: {fix}. Until then, new recipes are read "
+                  "roughly and HEB products can't be matched.[/]")
+    con.print(f"Meal planner is serving on port {port}", highlight=False)
+    uvicorn.run(create_app(port, password), host=host, port=port, log_level="warning")
+
+
+@app.command()
+def export(folder: str = typer.Argument("data", help="where to put the files")):
+    """Copy your recipes, plans, pantry and NYT sign-in into a folder for the Docker server."""
+    import shutil
+    import sqlite3
+    from pathlib import Path
+
+    from .sources import heb_session
+    out = Path(folder).resolve()
+    copy = out / ".mealagent" / "mealagent.db"
+    if copy.exists():
+        con.print(f"[red]{copy} already exists; pick an empty folder.[/]")
+        raise typer.Exit(1)
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    source, dest = db.connect(), sqlite3.connect(copy)   # SQLite's own copy, safe while the app runs
+    source.backup(dest)
+    dest.close()
+    source.close()
+    con.print("  copied recipes, plans, pantry and HEB products")
+    nyt_file = Path(".config") / "nyt-cooking-mcp" / "credentials.json"
+    for src, rel, what in ((heb_session.QUERIES_PATH, Path(".mealagent") / "heb-queries.json", "HEB connection fix"),
+                           (Path.home() / nyt_file, nyt_file, "NYT Cooking sign-in")):
+        if src.is_file():
+            (out / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, out / rel)
+            con.print(f"  copied {what}")
+    con.print(f"Copied to {out}. It holds your NYT sign-in, so don't share it. "
+              "You'll sign in to HEB again on the server.", highlight=False, soft_wrap=True)
+
+
 @app.command("app")
 def desktop_app():
     """Open the planner in its own window (no terminal needed; see `shortcut`)."""

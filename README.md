@@ -33,10 +33,11 @@ mealagent demo -k 3                                    # works with no accounts
 
 Then connect your accounts, once:
 
-1. Pick the model in `.env`. It's set to a local model through
+1. Pick the model in `.env`. It's set to Claude: paste an API key from
+   [platform.claude.com](https://platform.claude.com) as `ANTHROPIC_API_KEY`. To use a
+   local model instead, which costs nothing to run, install
    [Ollama](https://ollama.com) (`winget install Ollama.Ollama`, then
-   `ollama pull qwen3:4b`), which costs nothing to run. To use Claude instead, set
-   `MEALAGENT_LLM=anthropic` and paste your `ANTHROPIC_API_KEY`.
+   `ollama pull qwen3:4b`) and set `MEALAGENT_LLM=ollama`.
 2. `mealagent stores <your zip>` and put your store's id in `.env` as `HEB_STORE_ID`.
 3. `mealagent login nyt` asks for two values from your browser. On
    cooking.nytimes.com while logged in, press F12, then Application > Cookies >
@@ -61,6 +62,57 @@ it to pin it to the taskbar). It opens the planner in its own window, with no
 terminal; closing the window stops it. It runs this folder's `.venv`, so pulling
 updates with git is all it takes. Its log is `~/.mealagent/app.log`.
 `mealagent app` does the same from a terminal.
+
+## On a home server (Docker)
+
+Runs on any x86-64 Linux machine with Docker Compose; no GPU needed, since Claude does
+the model's work. Allow about 2 GB of memory, as it opens Chrome when it talks to HEB.
+
+1. **On the PC you use now**, copy your recipes, plans and pantry into a folder
+   (skip this to start fresh):
+
+   ```powershell
+   .\.venv\Scripts\mealagent export server-data
+   ```
+
+2. **On the server**, get the code and make the settings file and data folder:
+
+   ```bash
+   git clone https://github.com/williamlynam/meal-planner.git && cd meal-planner
+   cp .env.example .env && chmod 600 .env
+   mkdir -p data
+   ```
+
+   In `.env` set `ANTHROPIC_API_KEY`, `MEALAGENT_PASSWORD` and `HEB_STORE_ID`.
+3. Copy what's inside `server-data` into the server's `data` folder. From the PC:
+
+   ```powershell
+   scp -r server-data/. you@your-server:meal-planner/data/
+   ```
+
+4. Start it, and open `http://your-server:8765`:
+
+   ```bash
+   docker compose up -d --build
+   docker compose exec mealagent mealagent doctor     # checks the keys and sign-ins
+   ```
+
+5. Press **Sign in to HEB**. The HEB window runs on the server and shows inside the
+   page; sign in there and press **I'm signed in**. To paste a password, use the box
+   under the window. **Fix HEB connection** works the same way.
+
+Without step 1, sign in to NYT with `docker compose exec mealagent mealagent login nyt`,
+and set your store with `docker compose exec mealagent mealagent stores <zip>`.
+
+- **Ownership.** The container runs as user 1000, usually the first user on Ubuntu.
+  If `id` says otherwise, add `PUID=` and `PGID=` lines to `.env`.
+- **Updating:** `git pull && docker compose up -d --build`. Add `--pull --no-cache` to a
+  `docker compose build` now and then to get a newer Chrome.
+- **Backing up:** copy the `data` folder. It holds your HEB and NYT sign-ins, so keep it private.
+- **From outside your home,** use a VPN such as Tailscale or WireGuard. Don't forward the
+  port on your router: over plain http the password and your HEB typing aren't encrypted.
+  A reverse proxy with https works if it passes on the `Host` header and WebSockets.
+- Use one copy at a time: the PC and the server each keep their own plans and pantry.
 
 ## In your browser
 
@@ -171,7 +223,8 @@ Tune the weights with `--waste-weight` and `--cost-weight`. Preference comes fro
 | `learn.py` | preferences from ratings and tags; SKU confidence; auto-staples |
 | `sources/` | MCP client plus NYT and HEB adapters |
 | `service.py` | making plans, matching products, filling the cart; shared by the commands and the UI |
-| `web.py`, `ui/index.html` | the browser UI (`mealagent ui`) |
+| `web.py`, `ui/` | the browser UI (`mealagent ui`) |
+| `server.py`, `docker/` | running on a home server: password, the HEB window shown in the page |
 | `cli.py` | the commands above |
 
 ## Next steps

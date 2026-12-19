@@ -1,16 +1,20 @@
-# Merge this service into your homelab compose file, or run it standalone:
-#   docker compose run --rm mealagent demo
-#   docker compose run --rm mealagent plan -k 4
+# The meal planner on a home server. Setup: "On a home server" in README.md.
 services:
   mealagent:
-    build:
-      context: .
-      args:
-        NYT_MCP_INSTALL: ""          # e.g. "pip install git+https://github.com/bramboe/nyt-cooking-mcp"
+    build: .
     image: mealagent:latest
-    env_file: .env
+    container_name: mealagent
+    restart: unless-stopped
+    env_file: .env                        # API key, password, HEB store
+    environment:
+      MEALAGENT_LLM: anthropic
+      TZ: ${TZ:-America/Chicago}          # names the week's list and dates plans
+    ports:
+      - "${MEALAGENT_PORT:-8765}:8765"
     volumes:
-      - ./data:/data                 # SQLite db + HEB/NYT session state
-    profiles: ["tools"]              # one-shot CLI; won't start with `docker compose up`
-    stdin_open: true
-    tty: true
+      - ./data:/data                      # database, HEB and NYT sign-ins; back this up
+    user: "${PUID:-1000}:${PGID:-1000}"   # the owner of ./data (see `id`)
+    init: true                            # cleans up after Chrome's processes
+    shm_size: 1gb                         # Chrome crashes with Docker's default 64 MB
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

@@ -35,7 +35,7 @@ Write-Host "Installing the browser HEB uses for sign-in"
 
 if (-not (Test-Path ".env")) {
     Copy-Item ".env.example" ".env"
-    Write-Host "Created .env (set to use a local model through Ollama)."
+    Write-Host "Created .env (set to use Claude; add your ANTHROPIC_API_KEY, or switch it to ollama)."
 }
 
 # Local model for ingredient parsing and product matching
