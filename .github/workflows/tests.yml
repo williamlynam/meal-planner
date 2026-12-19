@@ -42,5 +42,11 @@ jobs:
           docker compose restart && docker compose up -d --wait --wait-timeout 60
           docker compose up -d --force-recreate --wait --wait-timeout 60
           docker compose exec -T mealagent python -c "from mealagent.sources import heb_session as h; print(h._running_on(h.PROFILE))"
+      - name: It opens without a password when none is set
+        run: |
+          sed -i '/^MEALAGENT_PASSWORD=/d' .env
+          docker compose up -d --force-recreate --wait --wait-timeout 60
+          curl -fsS localhost:8765/api/recipes
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' localhost:8765/api/recipes)" = 403
       - if: failure()
         run: docker compose logs; docker compose exec -T mealagent cat /tmp/screen.log

@@ -1,6 +1,6 @@
 """The UI: `mealagent ui` serves one page and a small JSON API on 127.0.0.1, over
 the same functions the commands use (service.py). `mealagent serve` offers the same
-to your network, behind a password (server.py).
+to your network, with or without a password (server.py).
 
 The server can add to your HEB cart, so it only takes requests from its own
 page: a Host header that isn't this server (DNS rebinding) or a write from
@@ -8,6 +8,7 @@ another site's page (CSRF) is refused, and writes must be JSON, which a page on
 another site can't send here without the browser asking this server first.
 With a password, the server's address can be anything, so instead of a Host list
 every request needs the sign-in cookie, which a browser only sends to this server.
+On a network without one, the Host must be a home-network address instead.
 """
 from __future__ import annotations
 
@@ -117,12 +118,14 @@ async def _body(request: Request) -> dict:
 
 
 def index(request: Request) -> Response:
-    return HTMLResponse(resources.files("mealagent").joinpath("ui/index.html").read_text("utf-8"))
+    return HTMLResponse(resources.files("mealagent").joinpath("ui/index.html").read_text("utf-8"),
+                        headers={"Content-Security-Policy": "frame-ancestors 'none'"})
 
 
 def screen(request: Request) -> Response:
     """The HEB window on the server's virtual screen, shown inside the page."""
-    return HTMLResponse(resources.files("mealagent").joinpath("ui/screen.html").read_text("utf-8"))
+    return HTMLResponse(resources.files("mealagent").joinpath("ui/screen.html").read_text("utf-8"),
+                        headers={"Content-Security-Policy": "frame-ancestors 'self'"})
 
 
 async def signin(request: Request) -> Response:
@@ -151,7 +154,7 @@ async def open_link(request: Request) -> Response:
     your default is). Only http(s) links, and like every write, only from this page."""
     import webbrowser
     from urllib.parse import urlparse
-    if request.app.state.password:                       # a server: it has no browser of yours
+    if request.app.state.network:                        # a server: it has no browser of yours
         return _error(400, "links open in your own browser here")
     url = str((await _body(request)).get("url") or "")
     if urlparse(url).scheme not in ("http", "https") or not urlparse(url).netloc:
@@ -639,8 +642,9 @@ async def screen_socket(ws) -> None:
 OPEN_PATHS = {"/api/signin", "/api/version", "/icon.png", "/favicon.ico"}
 
 
-def create_app(port: int, password: str | None = None):
-    """The app, for this computer only, or for your network when there's a password."""
+def create_app(port: int, password: str | None = None, network: bool = False):
+    """The app, for this computer only, or with `network` for every device on yours,
+    which a password can guard."""
     local = {f"127.0.0.1:{port}", f"localhost:{port}"}
 
     async def guard(scope, receive, send, app):
@@ -653,10 +657,13 @@ def create_app(port: int, password: str | None = None):
             return await response(scope, receive, send)
 
         host = request.headers.get("host")
-        if not password and host not in local:
+        if not network and host not in local:
             return await refuse(_error(403, "unknown host"))
+        if network and not password and not server.home_address(host):
+            return await refuse(_error(403, f"{host} isn't a home-network address. If it's yours, add "
+                                            "it to MEALAGENT_HOSTS in .env, or set MEALAGENT_PASSWORD."))
         # A reverse proxy may pass on its own name for this server and put yours here.
-        hosts = {host, request.headers.get("x-forwarded-host")} if password else local
+        hosts = {host, request.headers.get("x-forwarded-host")} if network else local
         origin = request.headers.get("origin")
         if socket or scope["method"] not in ("GET", "HEAD"):
             if (origin or socket) and (origin or "").split("://", 1)[-1] not in hosts:
@@ -717,7 +724,7 @@ def create_app(port: int, password: str | None = None):
         Route("/api/recipes/read-text", read_text, methods=["POST"]),
         Route("/api/recipes/import-text", start_import_text, methods=["POST"]),
     ])
-    inner.state.password = password
+    inner.state.password, inner.state.network = password, network
 
     async def app(scope, receive, send):
         if scope["type"] not in ("http", "websocket"):

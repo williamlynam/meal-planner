@@ -17,7 +17,7 @@ def client(monkeypatch, tmp_path):
     real = db.connect
     monkeypatch.setattr(db, "connect", lambda *a, **k: real(tmp_path / "t.db"))
     monkeypatch.setattr(server.time, "sleep", lambda s: None)
-    return TestClient(web.create_app(8765, PASSWORD), base_url=HOST)
+    return TestClient(web.create_app(8765, PASSWORD, network=True), base_url=HOST)
 
 
 def test_nothing_opens_without_the_password(client):
@@ -99,13 +99,53 @@ def test_heb_window_shows_only_to_you_and_only_while_open(client, screen, monkey
     refused(own)
 
 
-def test_serve_needs_a_password(monkeypatch):
+@pytest.fixture
+def open_client(client):                                       # reuses its test database
+    return TestClient(web.create_app(8765, network=True), base_url=HOST)
+
+
+def test_no_password_opens_straight_away_on_the_home_network(open_client, monkeypatch):
+    c = open_client
+    assert 'id="pw"' not in c.get("/").text and c.get("/api/recipes").json() == []
+    for host in ("192.168.1.20:8765", "homelab:8765", "homelab.local", "[fd00::5]:8765", "localhost:8765"):
+        assert c.get("/api/recipes", headers={"Host": host}).status_code == 200, host
+        assert c.post("/api/staples", json={"item": "salt", "staple": True}, headers={
+            "Host": host, "Origin": f"http://{host}"}).status_code == 200, host
+    # a website that points its own name here, whatever else it claims
+    for host in ("evil.example:8765", "192.168.1.20.evil.example", "lan.evil.example", ""):
+        assert c.get("/api/recipes", headers={
+            "Host": host, "X-Forwarded-Host": "homelab"}).status_code == 403, host
+    # another website's page sending here by address
+    assert c.post("/api/staples", json={"item": "salt"},
+                  headers={"Origin": "https://evil.example"}).status_code == 403
+    assert "frame-ancestors" in c.get("/").headers["content-security-policy"]
+    monkeypatch.setenv("MEALAGENT_HOSTS", "meals.example.com, other.example")
+    assert c.get("/api/recipes", headers={"Host": "meals.example.com"}).status_code == 200
+
+
+def test_no_password_still_shows_the_heb_window(open_client, screen, monkeypatch):
+    monkeypatch.setitem(web.WINDOW, "state", "waiting")
+    url = "ws://planner.lan:8765/screen/ws"
+    with open_client.websocket_connect(url, headers={"Origin": HOST}) as ws:
+        assert ws.receive_bytes() == b"RFB 003.008\n"
+    with pytest.raises(WebSocketDisconnect):
+        with open_client.websocket_connect(url, headers={"Origin": "https://evil.example"}) as ws:
+            ws.receive_bytes()
+
+
+def test_serve_password_is_optional_but_not_short(monkeypatch):
     from typer.testing import CliRunner
 
     from mealagent.cli import app
     monkeypatch.setenv("MEALAGENT_PASSWORD", "short")
     r = CliRunner().invoke(app, ["serve"])
-    assert r.exit_code == 1 and "MEALAGENT_PASSWORD" in r.output
+    assert r.exit_code == 1 and "too short" in r.output
+    import uvicorn
+    ran = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: ran.append(kw))
+    monkeypatch.setenv("MEALAGENT_PASSWORD", "")
+    r = CliRunner().invoke(app, ["serve"])
+    assert r.exit_code == 0 and ran and "No password set" in r.output
 
 
 def test_export_copies_your_data(monkeypatch, tmp_path):

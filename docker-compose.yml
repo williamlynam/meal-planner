@@ -5,7 +5,7 @@ services:
     image: mealagent:latest
     container_name: mealagent
     restart: unless-stopped
-    env_file: .env                        # API key, password, HEB store
+    env_file: .env                        # API key, HEB store, optional password
     environment:
       MEALAGENT_LLM: anthropic
       TZ: ${TZ:-America/Chicago}          # names the week's list and dates plans

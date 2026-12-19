@@ -343,7 +343,7 @@ def ui(port: int = 8765, browser: bool = typer.Option(True, help="open your brow
 
 @app.command()
 def serve(host: str = "0.0.0.0", port: int = 8765):
-    """Serve the planner to your home network, behind MEALAGENT_PASSWORD (see README, Docker)."""
+    """Serve the planner to your home network (see README, Docker). MEALAGENT_PASSWORD, if set, guards it."""
     import os
 
     import uvicorn
@@ -351,16 +351,18 @@ def serve(host: str = "0.0.0.0", port: int = 8765):
     from . import llm
     from .web import create_app
     password = os.environ.get("MEALAGENT_PASSWORD", "")
-    if len(password) < 8:
-        con.print("[red]Set MEALAGENT_PASSWORD in .env (8 or more characters). Anyone who can "
-                  "open this page can use your HEB account.[/]")
+    if password and len(password) < 8:
+        con.print("[red]MEALAGENT_PASSWORD is too short: use 8 or more characters, or leave it "
+                  "blank for no password.[/]")
         raise typer.Exit(1)
+    if not password:
+        con.print("No password set: any device on this network can use the planner and its HEB account.")
     ready, fix = llm.status()
     if not ready:
         con.print(f"[yellow]The model isn't ready: {fix}. Until then, new recipes are read "
                   "roughly and HEB products can't be matched.[/]")
     con.print(f"Meal planner is serving on port {port}", highlight=False)
-    uvicorn.run(create_app(port, password), host=host, port=port, log_level="warning")
+    uvicorn.run(create_app(port, password, network=True), host=host, port=port, log_level="warning")
 
 
 @app.command()

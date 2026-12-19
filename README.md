@@ -83,7 +83,7 @@ the model's work. Allow about 2 GB of memory, as it opens Chrome when it talks t
    mkdir -p data
    ```
 
-   In `.env` set `ANTHROPIC_API_KEY`, `MEALAGENT_PASSWORD` and `HEB_STORE_ID`.
+   In `.env` set `ANTHROPIC_API_KEY` and `HEB_STORE_ID`.
 3. Copy what's inside `server-data` into the server's `data` folder. From the PC:
 
    ```powershell
@@ -104,13 +104,18 @@ the model's work. Allow about 2 GB of memory, as it opens Chrome when it talks t
 Without step 1, sign in to NYT with `docker compose exec mealagent mealagent login nyt`,
 and set your store with `docker compose exec mealagent mealagent stores <zip>`.
 
+- **Password.** There's none unless you set `MEALAGENT_PASSWORD` in `.env`. Without one,
+  any device on your network can use the planner, including filling your HEB cart, so
+  leave it off only where you trust every device. The planner then answers only to
+  home-network addresses (an IP, `homelab`, `homelab.lan`); if a reverse proxy gives it a
+  name like `meals.example.com`, put that in `MEALAGENT_HOSTS`.
 - **Ownership.** The container runs as user 1000, usually the first user on Ubuntu.
   If `id` says otherwise, add `PUID=` and `PGID=` lines to `.env`.
 - **Updating:** `git pull && docker compose up -d --build`. Add `--pull --no-cache` to a
   `docker compose build` now and then to get a newer Chrome.
 - **Backing up:** copy the `data` folder. It holds your HEB and NYT sign-ins, so keep it private.
 - **From outside your home,** use a VPN such as Tailscale or WireGuard. Don't forward the
-  port on your router: over plain http the password and your HEB typing aren't encrypted.
+  port on your router: over plain http what you type, HEB password included, isn't encrypted.
   A reverse proxy with https works if it passes on the `Host` header and WebSockets.
 - Use one copy at a time: the PC and the server each keep their own plans and pantry.
 
@@ -224,7 +229,7 @@ Tune the weights with `--waste-weight` and `--cost-weight`. Preference comes fro
 | `sources/` | MCP client plus NYT and HEB adapters |
 | `service.py` | making plans, matching products, filling the cart; shared by the commands and the UI |
 | `web.py`, `ui/` | the browser UI (`mealagent ui`) |
-| `server.py`, `docker/` | running on a home server: password, the HEB window shown in the page |
+| `server.py`, `docker/` | running on a home server: optional password, the HEB window shown in the page |
 | `cli.py` | the commands above |
 
 ## Next steps
