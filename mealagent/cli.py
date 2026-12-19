@@ -3,7 +3,7 @@
   mealagent demo                 try the planner on sample data, no accounts needed
   mealagent doctor               check your setup: keys, servers, tool names, logins
   mealagent stores ZIP           find your HEB store id
-  mealagent login nyt|heb        sign in once (NYT cookie, or a browser window for HEB)
+  mealagent login nyt|heb        sign in once (in a browser window)
   mealagent tools                list the tools both MCP servers expose (verify names)
   mealagent sync                 pull your NYT saved recipes, parse ingredients
   mealagent add URL              add a recipe from a link (any site with recipe data)
@@ -145,17 +145,32 @@ def stores(address: str = typer.Argument(..., help="zip code or address"),
 
 
 @login_app.command("nyt")
-def login_nyt(cookie: str = typer.Option(..., prompt="NYT-S cookie value", hide_input=True),
-              user_id: str = typer.Option(
-                  "", prompt="Your NYT user number (Enter to skip)", show_default=False)):
-    """Store your NYT Cooking session so `sync` can read your saved recipe box.
+def login_nyt(paste: bool = typer.Option(False, "--paste", help="paste the cookie instead of signing in")):
+    """Sign in to NYT Cooking in a browser window, so `sync` can read your saved recipe box.
 
-    In your browser, open cooking.nytimes.com while logged in, then DevTools (F12)
+    With --paste, copy it from your own browser instead. In your browser, open cooking.nytimes.com while logged in, then DevTools (F12)
     > Application > Cookies > https://cooking.nytimes.com. Copy the NYT-S value.
     Your user number is the uid= in the nyt-jkidd cookie (or regi_id= in
     regi_cookie). It's only needed to sync your saved recipe box.
     """
-    from .sources import nyt
+    from . import server
+    from .sources import nyt, nyt_session
+    if not paste:
+        if server.VNC_PORT:
+            con.print("Sign in from the planner's page instead: Recipes > Sign in to NYT. "
+                      "(Or use --paste here.)")
+            raise typer.Exit(1)
+        con.print("A browser window will open on NYT's sign-in page. Sign in there.")
+        try:
+            saved = nyt_session.login(lambda: typer.prompt(
+                "When NYT shows you as signed in, press Enter here", default="", show_default=False))
+        except nyt_session.NotSignedIn as e:
+            con.print(f"[red]{e} Run `mealagent login nyt` again.[/]")
+            raise typer.Exit(1)
+        con.print(f"[green]NYT login saved.[/] {saved} recipes in your box.")
+        return
+    cookie = typer.prompt("NYT-S cookie value", hide_input=True)
+    user_id = typer.prompt("Your NYT user number (Enter to skip)", default="", show_default=False)
     with nyt.server() as s:
         res = nyt.login(s, cookie.strip(), user_id.strip())
     res = res if isinstance(res, dict) else {}
@@ -165,7 +180,7 @@ def login_nyt(cookie: str = typer.Option(..., prompt="NYT-S cookie value", hide_
         con.print("[green]NYT login saved.[/]")
     if not user_id.strip():
         con.print("[dim]No user number yet, so `sync` can't read your recipe box. "
-                  "Run `mealagent login nyt` again once you have it.[/]")
+                  "Run `mealagent login nyt --paste` again once you have it.[/]")
 
 
 @login_app.command("heb")

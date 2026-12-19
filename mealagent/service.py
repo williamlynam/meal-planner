@@ -512,12 +512,14 @@ def sync_nyt(conn, pages: int = 50, refresh: bool = False, use_llm: bool = True,
         if missing:
             on_note(f"Getting photos for {len(missing)} recipes…")
         for r in missing:
-            if r["rating"] is None and not r["id"].startswith("web-"):
+            image = r["image"]
+            if not r["id"].startswith("web-"):
                 d = nyt.get(s, r["id"])
+                image = image or d.get("image")
                 conn.execute("""UPDATE recipe SET author = COALESCE(author, ?), rating = ?,
-                                rating_count = ? WHERE id = ?""",
-                             (d.get("author"), d.get("rating"), d.get("rating_count"), r["id"]))
-            if r["image"] is None:
+                                rating_count = ?, image = ? WHERE id = ?""",
+                             (d.get("author"), d.get("rating"), d.get("rating_count"), image, r["id"]))
+            if image is None:
                 conn.execute("UPDATE recipe SET image = ? WHERE id = ?",
                              (_photo(r["url"], browser=r["id"].startswith("web-")), r["id"]))
             conn.commit()

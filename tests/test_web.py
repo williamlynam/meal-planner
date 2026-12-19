@@ -92,7 +92,7 @@ def test_amounts_read_like_a_recipe():
 def test_heb_sign_in_from_the_page(client, monkeypatch, finish, saved):
     import threading
 
-    from mealagent.sources import heb_session
+    from mealagent.sources import heb_session, nyt_session
     answered = threading.Event()
     result = {}
 
@@ -113,7 +113,8 @@ def test_heb_sign_in_from_the_page(client, monkeypatch, finish, saved):
             break
         threading.Event().wait(0.05)
     assert client.get("/api/heb").json() == {"signed_in": saved, "window": "idle", "kind": "login",
-                                             "error": None, "found": [], "screen": False}
+                                             "error": None, "found": [], "screen": False,
+                                             "nyt_signed_in": nyt_session.signed_in()}
 
 
 def test_sign_in_message_on_page_not_cli_hint(client, monkeypatch):
@@ -414,7 +415,7 @@ def test_sync_nyt_from_the_page(client, monkeypatch):
 
     monkeypatch.setattr(service, "sync_nyt", signed_out)
     job = _wait(client, client.post("/api/recipes/sync", json={}).json())
-    assert "mealagent login nyt" in job["error"]
+    assert "NYT" in job["error"] and job["sign_in"] == "nyt"
 
 
 def test_remove_and_restore_a_recipe(client, conn):
@@ -614,3 +615,70 @@ def test_links_open_in_the_default_browser(client, monkeypatch):
     assert client.post("/api/open", json={"url": "https://x.com"},
                        headers={"Origin": "https://evil.example"}).status_code == 403
     assert opened == ["https://www.heb.com/cart"]
+
+
+def test_sync_fills_in_missing_nyt_photos(conn, monkeypatch):
+    """Recipes synced while NYT refused the photo lookup get theirs on the next sync."""
+    from contextlib import nullcontext
+
+    from mealagent.sources import nyt
+    conn.execute("UPDATE recipe SET rating = 4.5 WHERE id = '1'")          # only its photo is missing
+    conn.executemany("INSERT INTO parse_cache (raw, json) VALUES (?, '{}')",
+                     [(r[0],) for r in conn.execute("SELECT DISTINCT raw FROM recipe_ingredient").fetchall()])
+    conn.commit()
+    monkeypatch.setattr(nyt, "server", lambda: nullcontext())
+    monkeypatch.setattr(nyt, "list_all_saved", lambda s, pages: ([{"id": i} for i in "1234"], True))
+    monkeypatch.setattr(nyt, "get", lambda s, rid: {"image": f"https://static01.nyt.com/{rid}.jpg",
+                                                    "author": "A", "rating": 4.6, "rating_count": 9})
+    service.sync_nyt(conn)
+    assert [r[0] for r in conn.execute("SELECT image FROM recipe ORDER BY id")] == [
+        f"https://static01.nyt.com/{i}.jpg" for i in "1234"]
+
+
+def test_nyt_sign_in_from_the_page(client, monkeypatch):
+    import threading
+
+    from mealagent.sources import nyt_session
+    monkeypatch.setattr(nyt_session, "signed_in", lambda: False)
+    outcome = {}
+
+    def fake_login(wait_for_user):                       # stands in for the real browser window
+        if wait_for_user():
+            raise nyt_session.NotSignedIn("That window isn't signed in to NYT yet.")
+        outcome["cancelled"] = True
+
+    def settle():
+        for _ in range(50):
+            h = client.get("/api/heb").json()
+            if h["window"] == "idle":
+                return h
+            threading.Event().wait(0.05)
+
+    monkeypatch.setattr(nyt_session, "login", fake_login)
+    assert client.post("/api/nyt/login", json={}).json() == {"window": "waiting", "kind": "nyt"}
+    assert client.post("/api/heb/login", json={}).status_code == 409       # one window at a time
+    h = client.post("/api/heb/window/done", json={}).json()
+    assert h["error"] == "That window isn't signed in to NYT yet." and h["nyt_signed_in"] is False
+    client.post("/api/nyt/login", json={})
+    client.post("/api/heb/window/cancel", json={})
+    assert settle()["error"] is None and outcome["cancelled"]
+
+
+def test_nyt_sign_in_needed_says_nyt_not_heb(client, monkeypatch):
+    import time
+
+    from mealagent.sources.mcp_client import AuthRequired
+
+    def refuse(*a, **k):
+        raise AuthRequired("login required")
+
+    monkeypatch.setattr(service, "sync_nyt", refuse)
+    monkeypatch.setattr(service, "import_recipe", refuse)
+    for path, body in (("sync", {}), ("import", {"url": "https://cooking.nytimes.com/recipes/1-x"})):
+        job = client.post(f"/api/recipes/{path}", json=body).json()
+        for _ in range(50):
+            job = client.get(f"/api/jobs/{job['id']}").json()
+            if job["done"]:
+                break
+            time.sleep(0.05)
+        assert job["sign_in"] == "nyt" and "NYT" in job["error"]

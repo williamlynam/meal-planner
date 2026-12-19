@@ -39,10 +39,13 @@ Then connect your accounts, once:
    [Ollama](https://ollama.com) (`winget install Ollama.Ollama`, then
    `ollama pull qwen3:4b`) and set `MEALAGENT_LLM=ollama`.
 2. `mealagent stores <your zip>` and put your store's id in `.env` as `HEB_STORE_ID`.
-3. `mealagent login nyt` asks for two values from your browser. On
+3. `mealagent login nyt` opens a browser window on NYT's sign-in page; sign in,
+   then press Enter in PowerShell. (The planner's Recipes page
+   has the same thing as **Sign in to NYT**.) If that doesn't work for you,
+   `mealagent login nyt --paste` takes two values from your own browser: on
    cooking.nytimes.com while logged in, press F12, then Application > Cookies >
-   https://cooking.nytimes.com. Copy the `NYT-S` value, and the `regi_id`
-   number inside `regi_cookie`.
+   https://cooking.nytimes.com, and copy the `NYT-S` value and the `regi_id` number
+   inside `regi_cookie`.
 4. `mealagent login heb` opens your own Edge (or Chrome) on H‑E‑B's sign-in page;
    sign in, then press Enter in PowerShell. After that the app briefly reopens that
    browser off-screen to renew H‑E‑B's short-lived bot check whenever it talks to H‑E‑B.
@@ -99,10 +102,10 @@ the model's work. Allow about 2 GB of memory, as it opens Chrome when it talks t
 
 5. Press **Sign in to HEB**. The HEB window runs on the server and shows inside the
    page; sign in there and press **I'm signed in**. To paste a password, use the box
-   under the window. **Fix HEB connection** works the same way.
+   under the window. **Fix HEB connection** works the same way, and so does
+   **Sign in to NYT** on the Recipes page if you skipped step 1.
 
-Without step 1, sign in to NYT with `docker compose exec mealagent mealagent login nyt`,
-and set your store with `docker compose exec mealagent mealagent stores <zip>`.
+Without step 1, set your store with `docker compose exec mealagent mealagent stores <zip>`.
 
 - **Password.** There's none unless you set `MEALAGENT_PASSWORD` in `.env`. Without one,
   any device on your network can use the planner, including filling your HEB cart, so
