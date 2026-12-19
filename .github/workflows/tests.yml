@@ -19,3 +19,28 @@ jobs:
       - run: mealagent demo -k 3
         env:
           PYTHONIOENCODING: utf-8
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start
+        run: |
+          cp .env.example .env
+          echo "MEALAGENT_PASSWORD=ci-only-password" >> .env
+          mkdir -p data && sudo chown 1000:1000 data
+          docker compose up -d --build --wait --wait-timeout 120
+      - name: Chrome, the virtual screen and the planner work inside
+        run: docker compose exec -T mealagent python - < tests/docker_smoke.py
+      - name: The password guards it
+        run: |
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8765/api/recipes)" = 403
+          curl -fsS -c jar -H 'Content-Type: application/json' -d '{"password":"ci-only-password"}' localhost:8765/api/signin
+          curl -fsS -b jar localhost:8765/api/recipes
+          curl -fsS -b jar localhost:8765/screen/novnc/core/rfb.js | grep -q 'export default'
+      - name: It comes back after a restart and a rebuilt container
+        run: |
+          docker compose restart && docker compose up -d --wait --wait-timeout 60
+          docker compose up -d --force-recreate --wait --wait-timeout 60
+          docker compose exec -T mealagent python -c "from mealagent.sources import heb_session as h; print(h._running_on(h.PROFILE))"
+      - if: failure()
+        run: docker compose logs; docker compose exec -T mealagent cat /tmp/screen.log

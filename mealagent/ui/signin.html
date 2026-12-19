@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meal planner</title>
+<link rel="icon" href="/favicon.ico">
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f8f8f5;
+         color: #1f1f1f; font: 16px/1.5 system-ui, sans-serif; }
+  form { background: #fff; border-radius: 14px; padding: 28px; width: min(340px, calc(100vw - 72px));
+         box-shadow: 0 6px 30px rgba(0,0,0,.08); }
+  h1 { margin: 0 0 16px; font: 700 26px/1.2 Georgia, serif; }
+  label { display: block; font-weight: 600; margin-bottom: 6px; }
+  input, button { box-sizing: border-box; width: 100%; min-height: 44px; border-radius: 8px; font: inherit; }
+  input { border: 1px solid #bbb; padding: 8px 12px; }
+  button { margin-top: 14px; border: 0; background: #1f1f1f; color: #fff; font-weight: 700; cursor: pointer; }
+  button:disabled { opacity: .6; }
+  p { color: #b3261e; margin: 12px 0 0; min-height: 1.5em; }
+</style>
+<form>
+  <h1>Meal planner</h1>
+  <label for="pw">Password</label>
+  <input type="password" id="pw" autocomplete="current-password" autofocus required>
+  <button>Open</button>
+  <p role="alert"></p>
+</form>
+<script>
+document.querySelector("form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const btn = document.querySelector("button"), msg = document.querySelector("p");
+  btn.disabled = true; msg.textContent = "";
+  try {
+    const res = await fetch("/api/signin", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({password: document.querySelector("#pw").value})});
+    if (res.ok) { location.reload(); return; }
+    msg.textContent = (await res.json()).error;
+  } catch { msg.textContent = "The planner didn't answer. Is it running?"; }
+  btn.disabled = false;
+};
+</script>
+</html>

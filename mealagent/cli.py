@@ -6,13 +6,17 @@
   mealagent login nyt|heb        sign in once (NYT cookie, or a browser window for HEB)
   mealagent tools                list the tools both MCP servers expose (verify names)
   mealagent sync                 pull your NYT saved recipes, parse ingredients
+  mealagent add URL              add a recipe from a link (any site with recipe data)
   mealagent plan -k 4            pick recipes, print shopping list, save as proposed
   mealagent match PLAN           find HEB products for ingredients that don't have one
   mealagent cart PLAN            show the cart diff, add to HEB cart after you approve
   mealagent review PLAN          after you edit the cart on heb.com, learn from it
-  mealagent cooked RECIPE -r 4   log a meal and rating
+  mealagent rate RECIPE 4        rate a recipe (when you cooked it comes from your orders)
   mealagent prefer ITEM ID       pin an HEB product for an ingredient
   mealagent pantry ITEM QTY UNIT record what's on hand (QTY 0 = out, buy it)
+  mealagent ui                   open the planner in your browser
+  mealagent app                  open it in its own window (closing it stops the server)
+  mealagent shortcut             add a Meal Planner shortcut to the Desktop and Start menu
 """
 from __future__ import annotations
 
@@ -26,7 +30,7 @@ from rich.table import Table
 
 load_dotenv()      # before our imports: db, llm and the sources read settings at import
 
-from . import catalog, db, learn, normalize, units  # noqa: E402
+from . import db, learn, normalize, service, units  # noqa: E402
 from .optimizer import Weights, plan as run_plan  # noqa: E402
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -191,23 +195,22 @@ def sync(pages: int = 5, offline_parse: bool = False,
     if reparse:
         _reparse(conn)
         return
-    from .sources import nyt
-    done = {r[0] for r in conn.execute(
-        """SELECT recipe_id FROM recipe_ingredient GROUP BY recipe_id
-           HAVING SUM(raw NOT IN (SELECT raw FROM parse_cache)) = 0""")}
-    with nyt.server() as s:
-        saved = nyt.list_saved(s, pages)
-        todo = [i for i in saved
-                if refresh or str(i.get("id") or i.get("recipe_id")) not in done]
-        con.print(f"{len(saved)} saved recipes, {len(saved) - len(todo)} already synced")
-        for item in todo:
-            rid = str(item.get("id") or item.get("recipe_id"))
-            r = nyt.get(s, rid)
-            db.upsert_recipe(conn, r, saved=True)
-            parsed = normalize.parse_lines(conn, r["ingredient_lines"], use_llm=not offline_parse)
-            db.set_ingredients(conn, r["id"], parsed)
-            conn.commit()
-            con.print(f"  ✓ {r['title']} ({len(parsed)} ingredients)")
+    service.sync_nyt(
+        conn, pages, refresh, use_llm=not offline_parse,
+        on_start=lambda saved, todo: con.print(f"{saved} saved recipes, {saved - todo} already synced"),
+        on_recipe=lambda title, n: con.print(f"  ✓ {title} ({n} ingredients)"))
+
+
+@app.command("add")
+def add_recipe(url: str):
+    """Add a recipe from a link (NYT Cooking or any site that publishes recipe data)."""
+    from .sources.web_recipe import NotARecipe
+    try:
+        r = service.import_recipe(db.connect(), url)
+    except NotARecipe as e:
+        con.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
+    con.print(f"✓ {r['title']} ({r['ingredients']} ingredients)")
 
 
 def _reparse(conn) -> None:
@@ -240,80 +243,55 @@ def plan_cmd(k: int = typer.Option(4, "-k", help="number of recipes"),
              include: list[str] = typer.Option([], help="recipe id to force in"),
              waste_weight: float = 1.5, cost_weight: float = 0.05):
     """Pick k recipes that share ingredients and print the shopping list."""
-    conn = db.connect()
-    prefs = learn.recipe_preferences(conn)
-    recipes = catalog.load_recipes(conn, max_minutes)
-    recipes.sort(key=lambda r: prefs.get(r.id, 0), reverse=True)
-    forced = [r for r in recipes if r.id in include]
-    candidates = forced + [r for r in recipes if r not in forced][:pool]
-    p = run_plan(candidates, k, prefs, catalog.load_packages(conn), catalog.load_pantry(conn),
-                 catalog.load_staples(conn), Weights(waste_weight, cost_weight), include)
-    cur = conn.execute("INSERT INTO plan (score) VALUES (?)", (p.score,))
-    conn.executemany("INSERT INTO plan_recipe VALUES (?,?)",
-                     [(cur.lastrowid, r.id) for r in p.recipes])
-    conn.commit()
-    _show_plan(p, f"Plan #{cur.lastrowid}")
+    plan_id, p = service.make_plan(db.connect(), k, pool, max_minutes, include,
+                                   weights=Weights(waste_weight, cost_weight))
+    _show_plan(p, f"Plan #{plan_id}")
 
 
 def _load_plan(conn, plan_id: int):
-    ids = [r[0] for r in conn.execute("SELECT recipe_id FROM plan_recipe WHERE plan_id=?", (plan_id,))]
-    if not ids:
-        raise typer.BadParameter(f"no plan #{plan_id}")
-    recipes = [r for r in catalog.load_recipes(conn) if r.id in ids]
-    return run_plan(recipes, len(recipes), {}, catalog.load_packages(conn),
-                    catalog.load_pantry(conn), catalog.load_staples(conn))
+    try:
+        return service.load_plan(conn, plan_id)
+    except service.NotFound as e:
+        raise typer.BadParameter(str(e))
 
 
 @app.command()
-def match(plan_id: int):
+def match(plan_id: Optional[int] = typer.Argument(None),
+          all_recipes: bool = typer.Option(False, "--all", help="every ingredient in every recipe")):
     """Find HEB products for any ingredient in the plan without a saved product."""
     from .sources import heb
+    if plan_id is None and not all_recipes:
+        raise typer.BadParameter("give a plan number, or --all")
     conn = db.connect()
-    p = _load_plan(conn, plan_id)
-    known = {r["item"] for r in conn.execute("SELECT item FROM sku_pref")}
-    # One pick per item: "1 onion" and "1/2 cup onion" are two lines but one product.
-    missing: dict = {}
-    for l in p.lines:
-        if l.item not in known and l.packages:
-            missing.setdefault(l.item, l)
-    with heb.server() as s:
-        for l in missing.values():
-            try:
-                pick = heb.choose_product(s, l.item, f"{l.need:.0f} {l.base_unit}")
-            except heb.AuthRequired as e:                # every other item would fail the same way
-                con.print(f"[red]{e}[/]")
-                raise typer.Exit(1)
-            except Exception as e:                       # one bad item shouldn't stop the rest
-                con.print(f"  [yellow]? {l.item}: skipped ({e})[/]")
-                continue
-            if not pick:
-                con.print(f"  [yellow]? {l.item}: no matching product; pin one with "
-                          f"`mealagent prefer {l.item} PRODUCT_ID`[/]")
-                continue
-            conn.execute(
-                """INSERT OR REPLACE INTO sku_pref (item, product_id, sku_id, name, pkg_qty,
-                   pkg_unit, price, confidence) VALUES (?,?,?,?,?,?,?,0.5)""",
-                (l.item, pick["product_id"], pick["sku_id"], pick["name"], pick["pkg_qty"],
-                 units.canon(pick["pkg_unit"]), pick["price"]))
-            conn.commit()
-            con.print(f"  ✓ {l.item} → {pick['name']} ({pick['pkg_qty']} {pick['pkg_unit']}, "
+    if plan_id is not None:
+        _load_plan(conn, plan_id)                        # a clear error for a wrong number
+    missing = service.lines_to_match(conn, None if all_recipes else plan_id)
+    con.print(f"{len(missing)} ingredients to match")
+
+    def show(item, pick, error):
+        if error:
+            con.print(f"  [yellow]? {item}: skipped ({error})[/]")
+        elif not pick:
+            con.print(f"  [yellow]? {item}: no matching product; pin one with "
+                      f"`mealagent prefer {item} PRODUCT_ID`[/]")
+        else:
+            con.print(f"  ✓ {item} → {pick['name']} ({pick['pkg_qty']} {pick['pkg_unit']}, "
                       f"${pick['price']}) [dim]{pick['reason']}[/]")
+
+    try:
+        service.match(conn, missing, show)
+    except heb.AuthRequired as e:
+        con.print(f"[red]{e}[/]")
+        raise typer.Exit(1)
     con.print("Re-run [bold]plan[/] to re-optimize with real package sizes.")
 
 
 @app.command()
 def cart(plan_id: int, yes: bool = typer.Option(False, "--yes", help="skip the prompt")):
     """Show what would be added to your HEB cart, then add it once you approve."""
-    from .sources import heb
     conn = db.connect()
     p = _load_plan(conn, plan_id)
-    prefs = {r["item"]: r for r in conn.execute("SELECT * FROM sku_pref")}
-    adds, skipped = [], []
-    for l in p.lines:
-        if not l.packages:
-            continue
-        sp = prefs.get(l.item)
-        (adds if sp else skipped).append((l, sp))
+    adds, skipped = service.cart_items(conn, p)
     t = Table(title=f"Add to HEB cart (plan #{plan_id})", show_edge=False)
     for c in ("qty", "product", "for"):
         t.add_column(c)
@@ -321,47 +299,140 @@ def cart(plan_id: int, yes: bool = typer.Option(False, "--yes", help="skip the p
         t.add_row(str(l.packages), sp["name"] or sp["product_id"], l.item)
     con.print(t)
     if skipped:
-        con.print(f"[yellow]No product yet for: {', '.join(l.item for l, _ in skipped)} "
+        con.print(f"[yellow]No product yet for: {', '.join(l.item for l in skipped)} "
                   f"(run `mealagent match {plan_id}`)[/]")
     if not adds:
         return
     if not yes and not typer.confirm(f"Add {len(adds)} items to your HEB cart?"):
         raise typer.Abort()
-    with heb.server() as s:
-        heb.cart_add_many(s, [{"product_id": sp["product_id"], "sku_id": sp["sku_id"],
-                               "quantity": l.packages} for l, sp in adds])
-    conn.executemany(
-        "INSERT INTO cart_event (plan_id, item, product_id, qty, action) VALUES (?,?,?,?,'proposed')",
-        [(plan_id, l.item, sp["product_id"], l.packages) for l, sp in adds])
-    for l in p.lines:                                 # leftovers become pantry stock
-        if l.leftover > 0:
-            conn.execute(
-                """INSERT INTO pantry (item, qty, unit, expires_on) VALUES (?,?,?,date('now','+7 days'))
-                   ON CONFLICT(item) DO UPDATE SET qty=excluded.qty, unit=excluded.unit,
-                   expires_on=excluded.expires_on, updated_at=CURRENT_TIMESTAMP""",
-                (l.item, l.leftover, l.base_unit))
-    conn.execute("UPDATE plan SET status='carted' WHERE id=?", (plan_id,))
-    conn.commit()
-    con.print("[green]Added. Review it on heb.com, then run `mealagent review "
-              f"{plan_id}` so it learns from your edits.[/]")
+    from .sources import heb
+    try:
+        res = service.add_to_cart(conn, plan_id, p)
+    except heb.ToolError as e:
+        con.print(f"[red]Nothing was added: {e}[/]")
+        raise typer.Exit(1)
+    for f in res["failed"]:
+        con.print(f"  [yellow]not added: {f['item']} ({f['error']})[/]")
+    con.print(f"[green]Added {len(res['added'])} items. Review it on heb.com, then run "
+              f"`mealagent review {plan_id}` so it learns from your edits.[/]")
 
 
 @app.command()
 def review(plan_id: int):
     """Compare the HEB cart with what was proposed: kept items gain confidence, removed ones are noted."""
-    from .sources import heb
-    conn = db.connect()
-    proposed = conn.execute(
-        "SELECT item, product_id FROM cart_event WHERE plan_id=? AND action='proposed'",
-        (plan_id,)).fetchall()
-    with heb.server() as s:
-        in_cart = {str(c.get("product_id") or c.get("id") or c.get("productId"))
-                   for c in heb.cart_contents(s)}
-    for row in proposed:
-        action = "kept" if row["product_id"] in in_cart else "removed"
-        learn.record_cart_feedback(conn, plan_id, row["item"], row["product_id"], action)
-        con.print(f"  {action:8} {row['item']}")
+    for item, action in service.review_cart(db.connect(), plan_id):
+        con.print(f"  {action:8} {item}")
     con.print("[dim]Swapped a product? Pin your choice with `mealagent prefer ITEM PRODUCT_ID`.[/]")
+
+
+@app.command()
+def ui(port: int = 8765, browser: bool = typer.Option(True, help="open your browser")):
+    """Open the planner in your browser (served only to this computer)."""
+    import threading
+    import webbrowser
+
+    import uvicorn
+
+    from .web import create_app
+    url = f"http://127.0.0.1:{port}"
+    con.print(f"Meal planner at [bold]{url}[/]  (Ctrl+C to stop)")
+    if browser:
+        threading.Timer(1.0, webbrowser.open, (url,)).start()
+    uvicorn.run(create_app(port), host="127.0.0.1", port=port, log_level="warning")
+
+
+@app.command()
+def serve(host: str = "0.0.0.0", port: int = 8765):
+    """Serve the planner to your home network, behind MEALAGENT_PASSWORD (see README, Docker)."""
+    import os
+
+    import uvicorn
+
+    from . import llm
+    from .web import create_app
+    password = os.environ.get("MEALAGENT_PASSWORD", "")
+    if len(password) < 8:
+        con.print("[red]Set MEALAGENT_PASSWORD in .env (8 or more characters). Anyone who can "
+                  "open this page can use your HEB account.[/]")
+        raise typer.Exit(1)
+    ready, fix = llm.status()
+    if not ready:
+        con.print(f"[yellow]The model isn't ready: {fix}. Until then, new recipes are read "
+                  "roughly and HEB products can't be matched.[/]")
+    con.print(f"Meal planner is serving on port {port}", highlight=False)
+    uvicorn.run(create_app(port, password), host=host, port=port, log_level="warning")
+
+
+@app.command()
+def export(folder: str = typer.Argument("data", help="where to put the files")):
+    """Copy your recipes, plans, pantry and NYT sign-in into a folder for the Docker server."""
+    import shutil
+    import sqlite3
+    from pathlib import Path
+
+    from .sources import heb_session
+    out = Path(folder).resolve()
+    copy = out / ".mealagent" / "mealagent.db"
+    if copy.exists():
+        con.print(f"[red]{copy} already exists; pick an empty folder.[/]")
+        raise typer.Exit(1)
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    source, dest = db.connect(), sqlite3.connect(copy)   # SQLite's own copy, safe while the app runs
+    source.backup(dest)
+    dest.close()
+    source.close()
+    con.print("  copied recipes, plans, pantry and HEB products")
+    nyt_file = Path(".config") / "nyt-cooking-mcp" / "credentials.json"
+    for src, rel, what in ((heb_session.QUERIES_PATH, Path(".mealagent") / "heb-queries.json", "HEB connection fix"),
+                           (Path.home() / nyt_file, nyt_file, "NYT Cooking sign-in")):
+        if src.is_file():
+            (out / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, out / rel)
+            con.print(f"  copied {what}")
+    con.print(f"Copied to {out}. It holds your NYT sign-in, so don't share it. "
+              "You'll sign in to HEB again on the server.", highlight=False, soft_wrap=True)
+
+
+@app.command("app")
+def desktop_app():
+    """Open the planner in its own window (no terminal needed; see `shortcut`)."""
+    from .app import main
+    main()
+
+
+@app.command()
+def shortcut():
+    """Put a Meal Planner shortcut on your Desktop and in the Start menu (Windows)."""
+    import subprocess
+    import sys
+    from importlib import resources
+    from pathlib import Path
+
+    if sys.platform != "win32":
+        raise typer.BadParameter("shortcuts are for Windows; elsewhere run `mealagent app`")
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    icon = Path(str(resources.files("mealagent").joinpath("ui/icon.ico")))
+    project = Path(__file__).resolve().parents[1]
+    script = f"""
+$shell = New-Object -ComObject WScript.Shell
+foreach ($dir in [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs')) {{
+  $lnk = $shell.CreateShortcut((Join-Path $dir 'Meal Planner.lnk'))
+  $lnk.TargetPath = '{pythonw}'
+  $lnk.Arguments = '-m mealagent.app'
+  $lnk.WorkingDirectory = '{project}'
+  $lnk.IconLocation = '{icon},0'
+  $lnk.Description = 'Plan meals and fill your HEB cart'
+  $lnk.Save()
+  Write-Output (Join-Path $dir 'Meal Planner.lnk')
+}}"""
+    out = subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                         capture_output=True, text=True)
+    if out.returncode:
+        con.print(f"[red]{out.stderr.strip()}[/]")
+        raise typer.Exit(1)
+    for line in out.stdout.splitlines():
+        con.print(f"✓ {line}")
+    con.print("Open Meal Planner from your Desktop or Start menu; right-click it there to pin it.")
 
 
 @app.command()
@@ -377,12 +448,11 @@ def prefer(item: str, product_id: str, pkg_qty: Optional[float] = None,
 
 
 @app.command()
-def cooked(recipe_id: str, rating: Optional[int] = typer.Option(None, "-r", min=1, max=5),
-           again: Optional[bool] = typer.Option(None, "--again/--not-again"),
-           skipped: bool = False, plan_id: Optional[int] = None):
-    """Log that you cooked (or skipped) a recipe."""
-    learn.log_cooked(db.connect(), recipe_id, plan_id, not skipped, rating, again)
-    con.print("✓ logged")
+def rate(recipe_id: str, stars: int = typer.Argument(..., min=1, max=5),
+         again: Optional[bool] = typer.Option(None, "--again/--not-again")):
+    """Rate a recipe 1-5 (replaces your earlier rating)."""
+    learn.rate(db.connect(), recipe_id, stars, again)
+    con.print("✓ rated")
 
 
 @app.command()
@@ -392,7 +462,8 @@ def pantry(item: Optional[str] = typer.Argument(None), qty: Optional[float] = No
     conn = db.connect()
     if item is None:
         for r in conn.execute("SELECT * FROM pantry ORDER BY item"):
-            con.print(f"  {r['item']}: {r['qty']:g} {r['unit']}  [dim]{r['expires_on'] or ''}[/]")
+            amt = "enough" if r["qty"] is None else service.amount(r["qty"], r["unit"])
+            con.print(f"  {r['item']}: {amt}  [dim]{r['expires_on'] or ''}[/]")
         return
     conn.execute("INSERT OR IGNORE INTO ingredient (item) VALUES (?)", (item,))
     if staple is not None:

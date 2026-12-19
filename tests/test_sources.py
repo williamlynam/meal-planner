@@ -11,9 +11,12 @@ class FakeServer:
         self.calls = []
 
     def call(self, tool, **args):
+        return check(tool, self.call_raw(tool, **args))
+
+    def call_raw(self, tool, **args):
         self.calls.append((tool, args))
         res = self.responses[tool]
-        return check(tool, res(args) if callable(res) else res)
+        return res(args) if callable(res) else res
 
 
 # Shape of nyt-cooking-mcp's get_recipe (extract.recipe)
@@ -53,9 +56,23 @@ def test_heb_errors_are_raised():
 
 
 def test_heb_cart_add_confirms():
-    s = FakeServer({heb.T_CART_ADD_MANY: {"success": True, "added": []}})
-    heb.cart_add_many(s, [{"product_id": "1", "sku_id": "2", "quantity": 1}])
-    assert s.calls[0][1]["confirm"] is True
+    s = FakeServer({heb.T_CART_ADD_MANY: {"success": True, "added": [{"product_id": "1"}]}})
+    res = heb.cart_add_many(s, [{"product_id": "1", "sku_id": "2", "quantity": 1}])
+    assert s.calls[0][1]["confirm"] is True and res == {"added": ["1"], "failed": []}
+
+
+def test_heb_cart_add_reports_each_item():
+    # Shape of texas-grocery-mcp's cart_add_many when some items fail.
+    s = FakeServer({heb.T_CART_ADD_MANY: {
+        "success": False, "error": True, "code": "PARTIAL_FAILURE",
+        "message": "1 of 2 item(s) could not be added to cart.",
+        "added": [{"product_id": 1, "sku_id": "a", "quantity": 1}],
+        "failed": [{"product_id": 2, "sku_id": "b", "quantity": 1, "code": "EXCEPTION",
+                    "error": "Persisted query hash for 'cartItemV2' is no longer valid"}]}})
+    res = heb.cart_add_many(s, [{"product_id": "1", "sku_id": "a", "quantity": 1},
+                                {"product_id": "2", "sku_id": "b", "quantity": 1}])
+    assert res["added"] == ["1"] and res["failed"][0]["product_id"] == "2"
+    assert "no longer valid" in res["failed"][0]["error"]
 
 
 def test_heb_choose_product_reads_sku(monkeypatch):
@@ -143,7 +160,7 @@ def test_heb_choose_product_survives_bad_model_reply(monkeypatch):
     calls = []
     monkeypatch.setattr(llm, "complete", lambda *a, **kw: calls.append(kw) or "sorry")
     pick = heb.choose_product(s, "black beans", "1 can")
-    assert len(calls) == 2 and calls[0]["json_mode"] is True
+    assert len(calls) == 2 and calls[0]["json_mode"]
     assert pick["product_id"] == "10" and (pick["pkg_qty"], pick["pkg_unit"]) == (15.0, "oz")
 
     monkeypatch.setattr(llm, "complete", lambda *a, **kw: '{"index": 7, "pkg_qty": 1, "pkg_unit": "ea"}')
@@ -216,3 +233,231 @@ def test_heb_keeps_model_count_for_produce_sold_each(monkeypatch):
     monkeypatch.setattr(llm, "complete", lambda *a, **kw: '{"index": 0, "pkg_qty": 1, "pkg_unit": "ea"}')
     pick = heb.choose_product(s, "onion", "1 ea")
     assert (pick["pkg_qty"], pick["pkg_unit"]) == (1, "ea")
+
+
+@pytest.mark.parametrize("reply,name,want", [
+    ('{"index": 0, "pkg_qty": 1, "pkg_unit": "ct"}', "H-E-B Large Brown Eggs, 12 ct", (12.0, "ea")),
+    ('{"index": 0, "pkg_qty": 1, "pkg_unit": "32 oz"}', "H-E-B Greek Yogurt - Plain, 32 oz", (32.0, "oz")),
+    ('{"index": 0, "pkg_qty": 1, "pkg_unit": "tub"}', "Fresh Thing", (1.0, "ea")),
+])
+def test_heb_odd_model_units(monkeypatch, reply, name, want):
+    s = FakeServer({heb.T_SEARCH: {"products": [{"sku": "1", "product_id": "10", "name": name}]}})
+    from mealagent import llm
+    monkeypatch.setattr(llm, "complete", lambda *a, **kw: reply)
+    pick = heb.choose_product(s, "x", "1 ea")
+    assert (pick["pkg_qty"], pick["pkg_unit"]) == want
+
+
+def test_heb_size_fractions_and_gallons():
+    assert heb._size_from({"name": "H-E-B Reduced Fat 2% Milk, 1/2 gal"}) == (0.5, "gallon")
+
+
+def test_heb_one_can_is_one_can(monkeypatch):
+    s = FakeServer({heb.T_SEARCH: {"products": [
+        {"sku": "1", "product_id": "10", "name": "H-E-B Garbanzo Beans, 15 oz", "price": 0.92}]}})
+    from mealagent import llm
+    monkeypatch.setattr(llm, "complete", lambda *a, **kw: '{"index": 0, "pkg_qty": 3, "pkg_unit": "can"}')
+    pick = heb.choose_product(s, "chickpeas", "3 can")
+    assert (pick["pkg_qty"], pick["pkg_unit"]) == (1.0, "can")
+
+
+def test_heb_sold_by_the_pound():
+    assert heb._size_from({"name": "H-E-B Fresh Atlantic Salmon Fillet, lb"}) == (1.0, "lb")
+
+
+def test_heb_server_ignores_imperva_script_on_real_pages():
+    pytest.importorskip("texas_grocery_mcp")
+    from mealagent.sources import heb_server
+    page = '<script src="/_Incapsula_Resource?x=1"></script><script id="__NEXT_DATA__">{}</script>'
+    block = '<html><script src="/_Incapsula_Resource?x=1"></script>Please verify you are a human</html>'
+    assert not heb_server._detect_real_block(None, page)
+    assert heb_server._detect_real_block(None, block)
+
+
+RECIPE_PAGE = """<html><head>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [
+  {"@type": "WebPage", "name": "ignore me"},
+  {"@type": ["Recipe", "NewsArticle"], "name": "Smitten&#39;s Lentil Soup",
+   "recipeIngredient": ["1 <b>large</b> onion, diced", "2 cups red lentils", ""],
+   "prepTime": "PT15M", "cookTime": "PT1H", "recipeYield": ["4", "4 servings"],
+   "recipeCategory": "Soup", "recipeCuisine": ["Turkish"], "keywords": "lentils, weeknight"}]}
+</script></head><body></body></html>"""
+
+
+def test_reads_recipe_data_from_a_page():
+    from mealagent.sources import web_recipe
+    d = web_recipe.find_recipe(RECIPE_PAGE)
+    r = web_recipe.to_web_recipe(d, "https://example.com/lentil-soup/")
+    assert r["title"] == "Smitten's Lentil Soup"
+    assert r["ingredient_lines"] == ["1 large onion, diced", "2 cups red lentils"]
+    assert r["total_minutes"] == 75 and r["servings"] == 4
+    assert r["tags"][:3] == ["soup", "turkish", "lentils"]
+    assert r["id"].startswith("web-") and r["id"] == web_recipe.to_web_recipe(d, "https://example.com/lentil-soup")["id"]
+    assert web_recipe.find_recipe("<html>no recipe here</html>") is None
+
+
+def test_bad_links_are_refused_before_fetching():
+    from mealagent.sources import web_recipe
+    for url in ("example.com/soup", "file:///etc/passwd", "javascript:alert(1)"):
+        with pytest.raises(web_recipe.NotARecipe):
+            web_recipe.fetch(url)
+
+
+PASTED = """# Grandma's Chicken Soup
+Serves 6 | Total time: 1 hour 30 minutes
+
+Ingredients
+- 1 whole chicken (about 4 lb)
+- 3 carrots, sliced
+For the noodles:
+• 2 cups egg noodles
+Salt and pepper to taste
+
+Instructions
+1. Put the chicken in a pot.
+2. Add 2 cups water."""
+
+
+def test_reads_a_pasted_recipe():
+    from mealagent.sources import web_recipe
+    r = web_recipe.parse_text(PASTED)
+    assert r["title"] == "Grandma's Chicken Soup"
+    assert r["ingredient_lines"] == ["1 whole chicken (about 4 lb)", "3 carrots, sliced",
+                                     "2 cups egg noodles", "Salt and pepper to taste"]
+    assert r["total_minutes"] == 90 and r["servings"] == 6
+    # No headings: the lines that start with an amount, up to the steps.
+    r = web_recipe.parse_text("Pesto Pasta\n1 lb spaghetti\n½ cup pesto\nDirections\n2 cups water")
+    assert r["title"] == "Pesto Pasta" and r["ingredient_lines"] == ["1 lb spaghetti", "½ cup pesto"]
+    with pytest.raises(web_recipe.NotARecipe):
+        web_recipe.parse_text("   \n ")
+    with pytest.raises(web_recipe.NotARecipe):
+        web_recipe.text_recipe("Soup", ["", "  "])
+    a = web_recipe.text_recipe("Soup", ["1 leek"])
+    assert a["id"].startswith("web-text-") and a == web_recipe.text_recipe("Soup", [" 1 leek ", ""])
+
+
+def test_heb_list_replaces_same_name_and_adds_by_name(monkeypatch):
+    from mealagent.sources import heb_lists
+    sent = []
+
+    def fake(op, variables, field):
+        sent.append((op, variables))
+        return {"getShoppingListsV2": {"lists": [{"id": "old", "name": "Week of Oct 19"},
+                                                  {"id": "keep", "name": "g"}]},
+                "createShoppingList": {"id": "new", "name": "Week of Oct 19"},
+                "deleteShoppingLists": {"lists": [{"id": "keep"}]},
+                "addToShoppingListV2Minimal": {"id": "new", "itemPage": {"items": [{"id": 1}, {"id": 2}]}},
+                }[op]
+
+    monkeypatch.setattr(heb_lists, "_call", fake)
+    r = heb_lists.make("Week of Oct 19", [{"product_id": "42", "name": "cilantro", "quantity": 2},
+                                          {"product_id": None, "name": "anchovies", "quantity": 1}], "639")
+    assert r == {"id": "new", "name": "Week of Oct 19", "items": 2, "replaced": True}
+    ops = [op for op, _ in sent]
+    assert ops == ["getShoppingListsV2", "deleteShoppingLists", "createShoppingList", "addToShoppingListV2Minimal"]
+    assert sent[1][1] == {"input": {"ids": ["old"]}}                         # only the same-named list
+    assert sent[3][1]["input"]["listItems"] == [
+        {"item": {"productId": "42"}, "quantityOrWeight": {"quantity": 2}},
+        {"item": {"genericName": "anchovies"}, "quantityOrWeight": {"quantity": 1}}]
+
+
+def test_heb_list_errors_are_raised(monkeypatch):
+    import httpx
+
+    from mealagent.sources import heb_lists, heb_session
+    monkeypatch.setattr(heb_session, "load", lambda: {"cookies": [
+        {"name": "sat", "domain": ".heb.com", "expires": -1, "value": "x"}]})
+
+    class Res:
+        def __init__(self, data):
+            self.data = data
+
+        def json(self):
+            return self.data
+
+    replies = iter([{"errors": [{"message": "Cannot query field x"}]},
+                    {"data": {"createShoppingListV2": {"code": "DUPLICATE", "message": "Name taken", "title": "t"}}}])
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: Res(next(replies)))
+    with pytest.raises(heb_lists.ToolError, match="Cannot query field"):
+        heb_lists.lists()
+    with pytest.raises(heb_lists.ToolError, match="Name taken"):
+        heb_lists.create("x", "639")
+
+
+@pytest.fixture
+def claude(monkeypatch):
+    """Claude answered by a local stand-in, through the real SDK: (requests sent, reply to give)."""
+    import json
+
+    import anthropic
+    import httpx2
+
+    from mealagent import llm
+    sent, reply = [], {"status": 200, "stop_reason": "end_turn", "text": "{}"}
+
+    def answer(request):
+        sent.append(json.loads(request.content))
+        if reply["status"] != 200:
+            return httpx2.Response(reply["status"], json={"type": "error", "error": {
+                "type": "error", "message": "Your credit balance is too low"}})
+        return httpx2.Response(200, json={
+            "id": "m", "type": "message", "role": "assistant", "model": "x", "stop_sequence": None,
+            "stop_reason": reply["stop_reason"], "usage": {"input_tokens": 1, "output_tokens": 1},
+            "content": [{"type": "thinking", "thinking": "", "signature": "s"},
+                        {"type": "text", "text": reply["text"]}]})
+
+    real = anthropic.Anthropic
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: real(
+        max_retries=0, http_client=httpx2.Client(transport=httpx2.MockTransport(answer)), **kw))
+    monkeypatch.setattr(llm, "PROVIDER", "anthropic")
+    monkeypatch.setattr(llm, "MODEL", "claude-sonnet-5-5")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    return sent, reply
+
+
+def test_claude_parses_many_lines_at_once(claude):
+    import json
+
+    from mealagent import normalize
+    sent, reply = claude
+    line = {"item": "Cumin", "qty": 2, "unit": "tsp", "optional": False, "perishable": False, "staple": True}
+    reply["text"] = json.dumps({"lines": [line, {**line, "item": "Salt"}]})
+    out = normalize._parse_with_llm(["2 tsp cumin", "2 tsp salt"])
+    assert [(p["item"], p["staple"]) for p in out] == [("cumin", False), ("salt", True)]
+    assert len(sent) == 1 and sent[0]["output_config"]["format"]["schema"] == normalize.LINES_SCHEMA
+    assert "Return ONLY" not in sent[0]["system"]
+
+
+def test_claude_schemas_are_closed():
+    """Claude refuses a schema whose objects allow other keys."""
+    from mealagent import normalize
+
+    def objects(s):
+        if isinstance(s, dict):
+            if s.get("type") == "object":
+                yield s
+            for v in s.values():
+                yield from objects(v)
+
+    for schema in (normalize.LINES_SCHEMA, normalize.DENSITY_SCHEMA, heb.PICK_SCHEMA):
+        for o in objects(schema):
+            assert o["additionalProperties"] is False and set(o["required"]) == set(o["properties"])
+
+
+def test_claude_problems_are_said_in_words(claude, monkeypatch):
+    from mealagent import db, llm, normalize
+    sent, reply = claude
+    for status, words in ((401, "API key"), (404, "MEALAGENT_MODEL"), (429, "limiting"), (400, "credit balance")):
+        reply["status"] = status
+        with pytest.raises(llm.ModelError, match=words):
+            llm.complete("s", "u")
+    reply.update(status=200, stop_reason="max_tokens")
+    with pytest.raises(llm.ModelError, match="stopped early"):
+        llm.complete("s", "u")
+
+    # a recipe added meanwhile is read roughly, says so, and isn't cached that way
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    conn, notes = db.connect(":memory:"), []
+    assert normalize.parse_lines(conn, ["2 limes"], on_error=notes.append)[0]["item"] == "lime"
+    assert "API key" in notes[0]
+    assert conn.execute("SELECT COUNT(*) FROM parse_cache").fetchone()[0] == 0

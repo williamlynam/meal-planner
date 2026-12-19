@@ -1,0 +1,1287 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meal Planner</title>
+<link rel="icon" href="/icon.png">
+<style>
+  :root {
+    --bg: #ffffff; --soft: #f5f4f1; --soft-2: #ecebe7; --text: #121212; --muted: #666460;
+    --line: #e4e2dd; --accent: #d1452f; --accent-dark: #b5371f; --accent-soft: #fbeae6;
+    --good: #2d6a3e; --good-soft: #e5f1e7; --warn: #8d5b00; --warn-soft: #fbf0d9;
+    --star: #121212; --radius: 6px;
+    --serif: Georgia, "Times New Roman", serif;
+    --sans: "Helvetica Neue", Arial, system-ui, -apple-system, "Segoe UI", sans-serif;
+    color-scheme: light;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 var(--sans); }
+  a { color: inherit; }
+  button, select, input { font: inherit; color: inherit; }
+  [hidden] { display: none !important; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 16px 72px; }
+
+  /* Top bar */
+  .topbar { border-bottom: 1px solid var(--line); background: var(--bg); position: sticky; top: 0; z-index: 5; }
+  .topbar .wrap { display: flex; align-items: center; gap: 28px; padding-bottom: 0; flex-wrap: wrap; }
+  .brand { font: 700 21px/1 var(--serif); letter-spacing: -.01em; padding: 16px 0; display: flex; align-items: center; gap: 8px; }
+  .brand .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+  nav { display: flex; gap: 22px; align-self: stretch; }
+  nav button { background: none; border: 0; border-bottom: 3px solid transparent; padding: 18px 0 13px;
+               cursor: pointer; color: var(--muted); font-weight: 600; font-size: 15px; }
+  nav button:hover { color: var(--text); }
+  nav button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
+  .spacer { flex: 1; }
+  #heb-status { font-size: 13px; color: var(--muted); padding: 10px 0; }
+  .ok-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--good); margin-right: 6px; }
+  .linkish { background: none; border: 0; padding: 0; color: var(--muted); text-decoration: underline; cursor: pointer; font-size: inherit; }
+  .linkish:hover { color: var(--text); }
+
+  /* Page headings */
+  .page-head { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin: 28px 0 18px; }
+  .page-head h1 { font: 700 30px/1.1 var(--serif); margin: 0; letter-spacing: -.01em; }
+  .page-head .sub { color: var(--muted); font-size: 14px; margin-top: 6px; }
+  h2 { font: 700 21px/1.2 var(--serif); margin: 34px 0 12px; display: flex; align-items: baseline; gap: 12px; }
+  h2 .meta { font: 400 14px var(--sans); }
+
+  /* Controls */
+  .btn { border: 0; background: var(--soft); border-radius: 99px; padding: 9px 18px; min-height: 38px; cursor: pointer;
+         font-weight: 600; font-size: 14px; display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
+  .btn:hover { background: var(--soft-2); }
+  .btn.primary { background: var(--accent); color: #fff; }
+  .btn.primary:hover { background: var(--accent-dark); }
+  .btn.outline { background: var(--bg); border: 1px solid var(--line); }
+  .btn.outline:hover { background: var(--soft); }
+  .btn.small { padding: 5px 12px; min-height: 30px; font-size: 13px; }
+  .btn:disabled { opacity: .45; cursor: default; }
+  .btn[aria-pressed="true"] { background: var(--text); color: #fff; }
+  select, input[type="search"], input[type="url"], input[type="number"], input[type="date"] {
+    background: var(--bg); border: 1px solid #cfccc5; border-radius: 4px; padding: 8px 12px; min-height: 40px; }
+  select:focus, input:focus { outline: 2px solid var(--text); outline-offset: -1px; }
+  .search-box { position: relative; min-width: 260px; }
+  .search-box input { width: 100%; padding-left: 36px; }
+  .search-box svg { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--muted); }
+  .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); font-weight: 600; }
+  .field input, .field select, .field textarea { font: 400 14px/1.4 var(--sans); color: var(--text); }
+  .meta { color: var(--muted); font-size: 13px; }
+  .note { color: var(--muted); font-size: 12.5px; }
+  .missing { color: var(--warn); }
+
+  /* Summary */
+  .summary { display: flex; gap: 32px; flex-wrap: wrap; padding: 14px 0; border-top: 1px solid var(--line);
+             border-bottom: 1px solid var(--line); margin: 6px 0 22px; }
+  .summary .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; font-weight: 600; }
+  .summary .value { font: 700 24px/1.2 var(--serif); }
+  .summary .alert .value { color: var(--warn); }
+
+  /* Recipe cards */
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 30px 20px; }
+  .card { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .card .photo { position: relative; aspect-ratio: 4 / 3; border-radius: var(--radius); overflow: hidden; background: var(--soft); }
+  .card .photo img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .3s; }
+  .card .photo a:hover img { transform: scale(1.03); }
+  .card .placeholder { width: 100%; height: 100%; display: grid; place-items: center;
+                       font: 700 44px var(--serif); color: rgba(0,0,0,.35); }
+  .card.kept .photo { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .card .badge { position: absolute; left: 10px; top: 10px; background: #fff; border-radius: 99px; padding: 3px 10px;
+                 font-size: 12px; font-weight: 700; box-shadow: 0 1px 3px rgba(0,0,0,.15); }
+  .more { position: absolute; right: 10px; bottom: 10px; width: 32px; height: 32px; border-radius: 50%; border: 0;
+          background: rgba(30,30,30,.82); color: #fff; cursor: pointer; display: grid; place-items: center; font-size: 15px; letter-spacing: 1px; }
+  .more:hover { background: #000; }
+  .card h3 { font-size: 17px; line-height: 1.25; margin: 6px 0 0; font-weight: 700; }
+  .card h3 a { text-decoration: none; }
+  .card h3 a:hover { text-decoration: underline; }
+  .card .by { font-size: 14px; color: var(--muted); }
+  .card .rate { font-size: 14px; display: flex; align-items: center; gap: 6px; }
+  .card .time { font-size: 14px; color: var(--muted); }
+  .card .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+  .stars-static { color: var(--star); letter-spacing: 1px; font-size: 13px; }
+  .stars-static .off { color: #c9c6bf; }
+  .yours { font-size: 12px; color: var(--accent-dark); font-weight: 600; }
+
+  /* Card menu */
+  .menu { position: absolute; z-index: 10; background: #fff; border-radius: 8px; padding: 6px; min-width: 200px;
+          box-shadow: 0 6px 24px rgba(0,0,0,.18); border: 1px solid var(--line); }
+  .menu button { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 9px 12px;
+                 border-radius: 6px; cursor: pointer; font-size: 14px; }
+  .menu button:hover { background: var(--soft); }
+  .menu button.danger { color: var(--accent-dark); }
+
+  /* Lists */
+  .list { border-top: 1px solid var(--line); }
+  .row { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, .7fr) 46px minmax(0, 1.6fr) 74px auto;
+         gap: 14px; align-items: start; padding: 13px 4px; border-bottom: 1px solid var(--line); }
+  .row.head { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; font-weight: 600; padding: 8px 4px; }
+  .row .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .row .item { font-weight: 700; }
+  .shared { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 99px;
+            background: var(--good-soft); color: var(--good); margin-left: 6px; vertical-align: 1px; }
+  .opt { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 99px;
+         background: var(--soft-2); color: var(--muted); margin-left: 6px; vertical-align: 1px; }
+  .product a { text-decoration: none; }
+  .product a:hover { text-decoration: underline; }
+  .ext { font-size: 11px; color: var(--muted); }
+  .not-buying { margin: 12px 4px 0; }
+  .list-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 20px 0 0; }
+
+  .banner { border-radius: var(--radius); padding: 12px 16px; margin: 0 0 18px; font-size: 14px; }
+  .banner.warn { background: var(--warn-soft); color: var(--warn); }
+  .banner.good { background: var(--good-soft); color: var(--good); }
+  .banner.info { background: var(--soft); }
+  .progress { height: 6px; background: var(--soft-2); border-radius: 99px; overflow: hidden; margin: 8px 0; }
+  .progress > div { height: 100%; background: var(--accent); width: 0; transition: width .3s; }
+  .log { max-height: 180px; overflow: auto; font-size: 13px; margin: 0; padding: 0; list-style: none; }
+  .log li { padding: 2px 0; }
+  .empty { text-align: center; color: var(--muted); padding: 56px 16px; }
+  .empty b { color: var(--text); }
+
+  .panel-form { background: var(--soft); border-radius: 10px; padding: 16px; margin: 0 0 22px; }
+  .panel-form .toolbar { align-items: flex-end; }
+  textarea { width: 100%; background: var(--bg); border: 1px solid #cfccc5; border-radius: 4px; padding: 10px 12px;
+             font: 14px/1.5 var(--sans); color: var(--text); resize: vertical; }
+  textarea:focus { outline: 2px solid var(--text); outline-offset: -1px; }
+  .seg { display: inline-flex; background: var(--soft-2); border-radius: 99px; padding: 3px; margin-bottom: 14px; }
+  .seg button { border: 0; background: none; border-radius: 99px; padding: 6px 16px; font-weight: 600; font-size: 14px;
+                cursor: pointer; color: var(--muted); }
+  .seg button[aria-selected="true"] { background: #fff; color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+
+  /* Rating input */
+  .stars { display: inline-flex; gap: 2px; }
+  .stars button { background: none; border: 0; padding: 0 2px; cursor: pointer; font-size: 26px; color: #d3d0c9; line-height: 1; }
+  .stars button.on { color: var(--accent); }
+
+  /* Pantry */
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; background: var(--soft); border-radius: 99px;
+          padding: 5px 6px 5px 14px; font-size: 14px; }
+  .chip button { background: none; border: 0; cursor: pointer; color: var(--muted); font-size: 16px; line-height: 1;
+                 padding: 2px 6px; border-radius: 99px; }
+  .chip button:hover { background: var(--soft-2); color: var(--text); }
+  .pick { border: 1px dashed #bcb8b0; background: var(--bg); border-radius: 99px; padding: 4px 13px; cursor: pointer;
+          font-size: 14px; color: var(--muted); }
+  .pick[aria-pressed="true"] { border-style: solid; border-color: var(--good); background: var(--good-soft); color: var(--good); }
+  .covers-row { flex-basis: 100%; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+  .covers-row input { min-height: 32px; padding: 4px 10px; }
+  .prow { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) auto; gap: 14px;
+          align-items: center; padding: 12px 4px; border-bottom: 1px solid var(--line); }
+  .prow .item { font-weight: 700; }
+  .expired { color: var(--warn); }
+
+  /* Dialogs */
+  dialog { border: 0; border-radius: 14px; background: #fff; color: var(--text); padding: 0;
+           width: min(620px, calc(100vw - 32px)); box-shadow: 0 18px 60px rgba(0,0,0,.28); }
+  dialog.with-screen { width: min(1120px, calc(100vw - 24px)); }
+  dialog.with-screen .body { max-height: 80vh; }
+  .screen iframe { width: 100%; height: min(58vh, 760px); border: 1px solid var(--line); border-radius: 10px; }
+  .screen:empty { display: none; }
+  dialog::backdrop { background: rgba(20,20,20,.45); }
+  dialog .body { padding: 22px 22px 8px; max-height: 66vh; overflow: auto; }
+  dialog .foot { display: flex; gap: 8px; justify-content: flex-end; padding: 14px 22px 20px; }
+  dialog h3 { margin: 0 0 6px; font: 700 22px/1.2 var(--serif); }
+  dialog h4 { margin: 16px 0 8px; font-size: 15px; }
+  .qty-box { background: var(--soft); border-radius: 10px; padding: 12px 14px; margin: 12px 0 4px;
+             display: flex; flex-direction: column; gap: 10px; }
+  .qty-box p { margin: 0; }
+  .qty-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .qty-row input { width: 88px; }
+  .results { display: flex; flex-direction: column; }
+  .result { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto auto; gap: 12px; align-items: center;
+            padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .result img, .result .noimg { width: 56px; height: 56px; object-fit: contain; border-radius: 6px; background: var(--soft); }
+  .result .name { font-weight: 600; text-decoration: none; }
+  .result .name:hover { text-decoration: underline; }
+  .hist { display: grid; grid-template-columns: minmax(0, 220px) minmax(0, 1fr) auto; gap: 18px; align-items: center;
+          padding: 18px 4px; border-bottom: 1px solid var(--line); }
+  .hist:first-child { border-top: 1px solid var(--line); }
+  .hist h3 { font: 700 19px/1.2 var(--serif); margin: 0; }
+  .thumbs { display: flex; gap: 10px; flex-wrap: wrap; }
+  .thumb { width: 92px; }
+  .thumb .photo { aspect-ratio: 4 / 3; border-radius: 4px; overflow: hidden; background: var(--soft); }
+  .thumb img, .thumb .placeholder { width: 100%; height: 100%; object-fit: cover; display: grid; place-items: center;
+          font: 700 22px var(--serif); color: rgba(0,0,0,.35); }
+  .thumb .t { font-size: 12px; line-height: 1.25; margin-top: 4px; display: -webkit-box; -webkit-line-clamp: 2;
+              -webkit-box-orient: vertical; overflow: hidden; }
+  .cart-row { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+
+  .toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: var(--text);
+           color: #fff; padding: 10px 18px; border-radius: 99px; font-size: 14px; opacity: 0;
+           transition: opacity .2s; pointer-events: none; max-width: calc(100vw - 32px); z-index: 20; }
+  .toast.show { opacity: 1; }
+
+  @media (max-width: 760px) {
+    .hist { grid-template-columns: minmax(0, 1fr); }
+    .row { grid-template-columns: minmax(0, 1fr) 40px minmax(0, 1.2fr) auto; }
+    .row .hide-sm { display: none; }
+    .prow { grid-template-columns: minmax(0, 1fr) auto; }
+    .prow .hide-sm { display: none; }
+    .page-head h1 { font-size: 26px; }
+    .search-box { min-width: 0; flex: 1 1 100%; }
+    .grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 24px 14px; }
+    nav { gap: 16px; }
+  }
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div class="wrap">
+    <div class="brand"><span class="dot"></span>Meal planner</div>
+    <nav role="tablist">
+      <button role="tab" aria-selected="true" data-tab="week">This week</button>
+      <button role="tab" aria-selected="false" data-tab="recipes">Recipes</button>
+      <button role="tab" aria-selected="false" data-tab="pantry">Pantry</button>
+      <button role="tab" aria-selected="false" data-tab="history">History</button>
+    </nav>
+    <span class="spacer"></span>
+    <span id="heb-status"></span>
+  </div>
+</div>
+
+<div class="wrap">
+  <!-- This week -->
+  <section id="tab-week">
+    <div class="page-head">
+      <div>
+        <h1>This week</h1>
+        <div class="sub" id="plan-label"></div>
+      </div>
+      <span class="spacer"></span>
+      <div class="toolbar">
+        <select id="k" aria-label="Number of recipes">
+          <option value="2">2 recipes</option><option value="3">3 recipes</option><option value="4" selected>4 recipes</option>
+          <option value="5">5 recipes</option><option value="6">6 recipes</option><option value="7">7 recipes</option>
+        </select>
+        <select id="max-min" aria-label="Most time per recipe">
+          <option value="">Any time</option><option value="30">30 min or less</option>
+          <option value="45">45 min or less</option><option value="60">1 hour or less</option>
+        </select>
+        <button class="btn primary" id="new-plan">New plan</button>
+      </div>
+    </div>
+
+    <div id="banner"></div>
+    <div id="week-empty" class="empty" hidden>No plan yet. Choose how many recipes and press <b>New plan</b>.</div>
+
+    <div id="week" hidden>
+      <div class="grid" id="cards"></div>
+
+      <h2>Shopping list <span class="meta" id="list-meta"></span></h2>
+      <div class="summary">
+        <div><div class="label">Estimated cost</div><div class="value" id="s-cost"></div></div>
+        <div><div class="label">Items</div><div class="value" id="s-items"></div></div>
+        <div><div class="label">Wasted packages</div><div class="value" id="s-waste"></div></div>
+        <div id="s-unmatched-box"><div class="label">Without a product</div><div class="value" id="s-unmatched"></div></div>
+      </div>
+      <div class="list">
+        <div class="row head"><div>Item</div><div class="hide-sm">Need</div><div class="num">Buy</div><div>HEB product</div><div class="num">Price</div><div></div></div>
+        <div id="lines"></div>
+      </div>
+      <p class="meta not-buying" id="not-buying" hidden></p>
+
+      <div id="match-box" class="banner info" hidden style="margin-top: 18px">
+        <div id="match-title">Finding HEB products…</div>
+        <div class="progress"><div id="match-bar"></div></div>
+        <ul class="log" id="match-log"></ul>
+      </div>
+
+      <div class="list-actions">
+        <button class="btn primary" id="cart">Add to HEB cart…</button>
+        <button class="btn primary" id="add-list">Add to HEB list…</button>
+        <button class="btn" id="match">Find HEB products</button>
+        <button class="btn" id="review" hidden>Check my HEB cart</button>
+        <span class="meta">Nothing goes to HEB until you confirm.</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Recipes -->
+  <section id="tab-recipes" hidden>
+    <div class="page-head">
+      <div>
+        <h1 id="recipes-title">Saved Recipes</h1>
+        <div class="sub" id="recipes-count"></div>
+      </div>
+      <span class="spacer"></span>
+      <label class="search-box">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input type="search" id="q" placeholder="Search your saved recipes" aria-label="Search your saved recipes">
+      </label>
+    </div>
+    <div class="toolbar" style="margin-bottom: 22px">
+      <select id="sort" aria-label="Sort">
+        <option value="title">A–Z</option><option value="preference">Most liked</option>
+        <option value="minutes">Quickest</option><option value="last_cooked">Recently cooked</option>
+        <option value="rating">Highest rated</option>
+      </select>
+      <button class="btn" id="show-add" aria-expanded="false">+ Add a recipe</button>
+      <button class="btn" id="sync-nyt">Sync NYT recipes</button>
+      <span class="spacer"></span>
+      <button class="btn small outline" id="show-removed" aria-pressed="false">Removed</button>
+    </div>
+    <div id="add-panel" class="panel-form" hidden>
+      <div class="seg" role="tablist" aria-label="How to add">
+        <button type="button" role="tab" aria-selected="true" data-mode="link">Link</button>
+        <button type="button" role="tab" aria-selected="false" data-mode="text">Paste text</button>
+      </div>
+      <form id="import-form">
+        <div class="toolbar">
+          <label class="field" style="flex:1; min-width: 240px">Recipe link
+            <input type="url" id="import-url" placeholder="https://… (NYT Cooking or most recipe sites)" required>
+          </label>
+          <button class="btn primary" type="submit" id="import-go">Add recipe</button>
+        </div>
+      </form>
+      <form id="paste-form" hidden>
+        <label class="field">Recipe text
+          <textarea id="paste-text" rows="9" placeholder="Paste the whole recipe: title, ingredients, steps. The planner picks out what it needs, and you can check it next." required></textarea>
+        </label>
+        <div class="toolbar" style="margin-top: 10px"><button class="btn primary" type="submit" id="paste-read">Read recipe</button></div>
+      </form>
+      <form id="paste-check" hidden>
+        <p class="meta" style="margin: 0 0 10px">Check what the planner read, fix anything, then add it.</p>
+        <div class="toolbar" style="align-items: flex-end">
+          <label class="field" style="flex: 1; min-width: 220px">Title
+            <input type="search" id="pc-title" required>
+          </label>
+          <label class="field" style="width: 110px">Minutes
+            <input type="number" id="pc-minutes" min="0" step="1" placeholder="?">
+          </label>
+          <label class="field" style="width: 100px">Servings
+            <input type="number" id="pc-servings" min="0" step="any" placeholder="?">
+          </label>
+        </div>
+        <label class="field" style="margin-top: 10px">Ingredients, one per line
+          <textarea id="pc-ingredients" rows="9" required></textarea>
+        </label>
+        <div class="toolbar" style="margin-top: 10px">
+          <button class="btn primary" type="submit" id="paste-add">Add recipe</button>
+          <button class="btn" type="button" id="paste-back">Back to the text</button>
+          <span class="meta" id="pc-count"></span>
+        </div>
+      </form>
+    </div>
+    <div id="recipe-job" class="banner info" hidden>
+      <div id="recipe-job-title"></div>
+      <div class="progress"><div id="recipe-job-bar"></div></div>
+      <ul class="log" id="recipe-job-log"></ul>
+    </div>
+    <div class="grid" id="recipe-grid"></div>
+  </section>
+
+  <!-- History -->
+  <section id="tab-history" hidden>
+    <div class="page-head">
+      <div>
+        <h1>Past plans</h1>
+        <div class="sub">Plans are saved when you add them to your HEB cart.</div>
+      </div>
+      <span class="spacer"></span>
+      <button class="btn outline" id="clear-history" hidden>Clear history</button>
+    </div>
+    <div id="history"></div>
+  </section>
+
+  <!-- Pantry -->
+  <section id="tab-pantry" hidden>
+    <div class="page-head">
+      <div>
+        <h1>Pantry</h1>
+        <div class="sub">What you have comes off your shopping list.</div>
+      </div>
+    </div>
+    <form id="pantry-form" class="panel-form">
+      <div class="toolbar">
+        <label class="field" style="flex: 2; min-width: 170px">Ingredient
+          <input type="search" id="p-item" list="known-items" placeholder="e.g. parmesan" required>
+        </label>
+        <label class="field" style="width: 100px">Amount
+          <input type="number" id="p-qty" min="0" step="any" placeholder="enough">
+        </label>
+        <label class="field">Unit
+          <select id="p-unit">
+            <option>ea</option><option>oz</option><option>lb</option><option>g</option><option>cup</option>
+            <option>tbsp</option><option>tsp</option><option>ml</option><option>can</option><option>bunch</option>
+            <option>clove</option><option>package</option>
+          </select>
+        </label>
+        <label class="field">Use by
+          <input type="date" id="p-expires">
+        </label>
+        <button class="btn primary" type="submit" id="p-save">Add</button>
+        <div class="covers-row">
+          <span class="meta">Also covers</span>
+          <span id="p-covers" class="chips"></span>
+          <input type="search" id="p-cover-add" list="known-items" placeholder="another ingredient" aria-label="Another ingredient it covers">
+        </div>
+      </div>
+      <p class="note" style="margin: 10px 0 0">Leave the amount blank if you have plenty; 0 means you're out.</p>
+    </form>
+    <datalist id="known-items"></datalist>
+
+    <h2>On hand</h2>
+    <div class="list" id="pantry-rows"></div>
+
+    <h2>Always have</h2>
+    <p class="meta" style="margin-top:-6px">Staples never go on the list unless the pantry says you're out.</p>
+    <div id="staples" class="chips"></div>
+    <form id="staple-form" class="toolbar" style="margin-top: 12px">
+      <input type="search" id="s-item" list="known-items" placeholder="Add a staple, e.g. garlic" style="min-width: 240px">
+      <button class="btn" type="submit">Add staple</button>
+    </form>
+  </section>
+</div>
+
+<div class="menu" id="card-menu" hidden role="menu"></div>
+
+<dialog id="cart-dialog">
+  <div class="body">
+    <h3>Add these to your HEB cart?</h3>
+    <div id="cart-rows"></div>
+    <p class="note" id="cart-skipped"></p>
+  </div>
+  <div class="foot">
+    <button class="btn" data-close>Cancel</button>
+    <button class="btn primary" id="cart-confirm">Add to cart</button>
+  </div>
+</dialog>
+
+<dialog id="cooked-dialog">
+  <div class="body">
+    <h3 id="cooked-title">Rate</h3>
+    <p class="meta">Your rating shapes future plans. Rating again replaces it.</p>
+    <div class="stars" id="cooked-stars"></div>
+    <p><label><input type="checkbox" id="cooked-again"> I'd make it again</label></p>
+  </div>
+  <div class="foot">
+    <button class="btn" data-close>Cancel</button>
+    <button class="btn primary" id="cooked-save">Save</button>
+  </div>
+</dialog>
+
+<dialog id="login-dialog">
+  <div class="body">
+    <h3>Sign in to HEB</h3>
+    <p>A browser window opened on H‑E‑B's sign-in page. Sign in there, then come back and press <b>I'm signed in</b>.</p>
+    <div class="screen"></div>
+    <p class="note">This uses the meal planner's own browser profile, so it doesn't touch your usual browser. You stay signed in for weeks.</p>
+    <p class="missing" id="login-error"></p>
+  </div>
+  <div class="foot">
+    <button class="btn" id="login-cancel">Cancel</button>
+    <button class="btn primary" id="login-done">I'm signed in</button>
+  </div>
+</dialog>
+
+<dialog id="change-dialog">
+  <div class="body">
+    <h3 id="change-title">Change product</h3>
+    <p class="meta" id="change-current"></p>
+    <form id="qty-form" class="qty-box" hidden>
+      <p class="meta" id="qty-need"></p>
+      <label class="qty-row">One package holds about
+        <input type="number" id="pkg-qty" min="0" step="any" placeholder="?">
+        <select id="pkg-unit"></select>
+      </label>
+      <label class="qty-row">Buy
+        <input type="number" id="buy-n" min="0" max="99" step="1" placeholder="auto">
+        <span class="meta">this week (blank lets the planner count)</span>
+      </label>
+      <div><button class="btn primary small" type="submit">Save quantity</button></div>
+    </form>
+    <h4>Choose a different product</h4>
+    <form id="change-search" class="toolbar">
+      <input type="search" id="change-q" style="flex:1; min-width: 0" aria-label="Search HEB">
+      <button class="btn" type="submit">Search HEB</button>
+    </form>
+    <div id="change-rows" class="results"></div>
+    <p class="meta" id="change-status"></p>
+  </div>
+  <div class="foot">
+    <button class="btn" id="change-have">I already have this</button>
+    <span class="spacer"></span>
+    <button class="btn" data-close>Close</button>
+  </div>
+</dialog>
+
+<dialog id="list-dialog">
+  <div class="body">
+    <h3 id="list-title">Make an HEB list?</h3>
+    <p class="meta" id="list-note"></p>
+    <div id="list-rows"></div>
+  </div>
+  <div class="foot">
+    <button class="btn" data-close>Cancel</button>
+    <button class="btn primary" id="list-confirm">Make list</button>
+  </div>
+</dialog>
+
+<dialog id="repair-dialog">
+  <div class="body">
+    <h3>Fix the HEB connection</h3>
+    <p>HEB changed its website. A window opened on H‑E‑B <span id="repair-item"></span>. In that window:</p>
+    <ol>
+      <li>Press <b>Add to cart</b> on the item.</li>
+      <li>Then remove it again with the <b>−</b> button, so it isn't in your cart twice later.</li>
+    </ol>
+    <p>Then come back and press <b>Done</b>. The planner records how HEB's page adds to the cart and uses that from now on.</p>
+    <div class="screen"></div>
+    <p class="missing" id="repair-error"></p>
+  </div>
+  <div class="foot">
+    <button class="btn" id="repair-cancel">Cancel</button>
+    <button class="btn primary" id="repair-done">Done</button>
+  </div>
+</dialog>
+
+<dialog id="clear-dialog">
+  <div class="body">
+    <h3>Clear your history?</h3>
+    <p>This removes the plans you ordered, their cart records, and when you cooked each recipe.
+       It can't be undone.</p>
+    <p class="meta">Your current draft, recipes, pantry, staples and chosen HEB products stay.</p>
+    <p><label><input type="checkbox" id="clear-ratings"> Also clear my ratings</label></p>
+  </div>
+  <div class="foot">
+    <button class="btn" data-close>Cancel</button>
+    <button class="btn primary" id="clear-confirm">Clear history</button>
+  </div>
+</dialog>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const money = (v) => v == null ? "" : "$" + Number(v).toFixed(2);
+const ext = (url, text, cls = "") => url
+  ? `<a class="${cls}" href="${esc(url)}" target="_blank" rel="noopener">${esc(text)}</a>` : esc(text);
+
+// In the desktop app's window (Edge in app mode) links would open in Edge; send
+// them to the planner, which opens them in your default browser instead.
+const IN_APP = new URLSearchParams(location.search).has("app");
+function openOutside(ev) {
+  const a = ev.target.closest("a[href]");
+  if (!IN_APP || !a || !/^https?:/.test(a.href) || new URL(a.href).host === location.host) return;
+  if (ev.type === "auxclick" && ev.button !== 1) return;      // middle-click opens too
+  ev.preventDefault();
+  api("/api/open", {url: a.href}).catch((e) => toast(e.message));
+}
+document.addEventListener("click", openOutside, true);
+document.addEventListener("auxclick", openOutside, true);
+
+let plan = null;
+const locked = new Set();     // recipe ids kept when swapping or making a new plan
+const swappedOut = new Set(); // recipe ids not to suggest again this session
+
+async function api(path, body) {
+  const opts = body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)};
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    const e = new Error((data && data.error) || res.statusText);
+    if (data && data.password) location.reload();   // the planner's own password, on a server
+    e.status = res.status; e.repair = !!(data && data.repair); throw e;
+  }
+  return data;
+}
+
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove("show"), 2600);
+}
+function banner(kind, html) { $("#banner").innerHTML = html ? `<div class="banner ${kind}">${html}</div>` : ""; }
+function busy(btn, on, label) {
+  if (on) { btn.dataset.label = btn.textContent; btn.textContent = label; btn.disabled = true; }
+  else { btn.textContent = btn.dataset.label || btn.textContent; btn.disabled = false; }
+}
+function weekOf(ts) {                      // "Week of Sat, Oct 18"
+  const d = new Date(ts.replace(" ", "T") + "Z");
+  return "Week of " + d.toLocaleDateString(undefined, {weekday: "short", month: "short", day: "numeric", year:
+    d.getFullYear() === new Date().getFullYear() ? undefined : "numeric"});
+}
+function minutes(m) {
+  if (!m) return "";
+  const h = Math.floor(m / 60), r = m % 60;
+  return [h ? `${h} hour${h > 1 ? "s" : ""}` : "", r ? `${r} minutes` : ""].filter(Boolean).join(" ");
+}
+function starRow(avg) {                     // ★★★★☆ like NYT, from a 0–5 average
+  const full = Math.round(avg || 0);
+  return `<span class="stars-static" aria-label="${avg} out of 5">${"★".repeat(full)}<span class="off">${"★".repeat(5 - full)}</span></span>`;
+}
+const TINTS = ["#f3e3d3", "#e4ecd9", "#f6e2df", "#e0e8ef", "#efe6cf", "#e9e0ee"];
+function photo(r, href) {                   // the recipe's picture, or a soft tile with its first letter
+  const tint = TINTS[[...r.id].reduce((a, c) => a + c.charCodeAt(0), 0) % TINTS.length];
+  const img = r.image
+    ? `<img src="${esc(r.image)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('div'), {className: 'placeholder', textContent: '${esc(r.title[0] || "?")}'}))">`
+    : `<div class="placeholder" style="background:${tint}">${esc(r.title[0] || "?")}</div>`;
+  return href ? `<a href="${esc(href)}" target="_blank" rel="noopener" tabindex="-1">${img}</a>` : img;
+}
+
+// ---- HEB sign-in ----
+const signInButton = `<button class="btn small primary" data-sign-in>Sign in to HEB</button>`;
+async function refreshHeb() {
+  try {
+    const h = await api("/api/heb");
+    $("#heb-status").innerHTML = h.signed_in
+      ? `<span class="ok-dot"></span>Signed in to HEB · <button class="linkish" data-repair>Fix HEB connection</button>`
+      : signInButton;
+  } catch (e) { $("#heb-status").textContent = ""; }
+}
+const repairButton = `<button class="btn small primary" data-repair>Fix HEB connection</button>`;
+function failure(e) {                       // an error message, with the button that fixes it
+  return esc(e.message) + (e.status === 401 || e.signIn ? " " + signInButton : "")
+    + (e.repair ? " " + repairButton : "");
+}
+// On a server the HEB window is on the server's own screen, so show that in the dialog.
+async function openWindowDialog(dialog) {
+  const h = await api("/api/heb").catch(() => ({}));
+  dialog.classList.toggle("with-screen", !!h.screen);
+  dialog.querySelector(".screen").innerHTML = h.screen ? `<iframe src="/screen" title="HEB window"></iframe>` : "";
+  dialog.showModal();
+}
+for (const d of ["#login-dialog", "#repair-dialog"])
+  $(d).addEventListener("close", () => { $(d).querySelector(".screen").innerHTML = ""; });
+async function startSignIn() {
+  $("#login-error").textContent = "";
+  try { await api("/api/heb/login", {}); }
+  catch (e) { if (e.status !== 409) { toast(e.message); return; } }   // 409: a window is already open
+  openWindowDialog($("#login-dialog"));
+}
+document.addEventListener("click", (ev) => { if (ev.target.closest("[data-sign-in]")) startSignIn(); });
+const cancelWindow = () => api("/api/heb/window/cancel", {}).catch(() => {});
+$("#login-cancel").onclick = () => { $("#login-dialog").close(); cancelWindow(); };
+$("#login-dialog").addEventListener("cancel", cancelWindow);                      // Esc key
+$("#login-done").onclick = async () => {
+  const btn = $("#login-done"); busy(btn, true, "Saving…");
+  try {
+    const h = await api("/api/heb/window/done", {});
+    if (h.error) { $("#login-error").textContent = h.error; return; }
+    $("#login-dialog").close();
+    toast(h.signed_in ? "Signed in to HEB" : "HEB didn't save a sign-in. Try again.");
+    if (h.signed_in) banner("", "");
+    refreshHeb();
+  } catch (e) { $("#login-error").textContent = e.message; }
+  finally { busy(btn, false); }
+};
+
+async function startRepair() {
+  $("#repair-error").textContent = "";
+  try {
+    const r = await api("/api/heb/repair", {plan_id: plan ? plan.id : null});
+    $("#repair-item").textContent = r.item ? `showing ${r.item}` : "";
+  } catch (e) { if (e.status !== 409) { toast(e.message); return; } }
+  openWindowDialog($("#repair-dialog"));
+}
+document.addEventListener("click", (ev) => { if (ev.target.closest("[data-repair]")) startRepair(); });
+$("#repair-cancel").onclick = () => { $("#repair-dialog").close(); cancelWindow(); };
+$("#repair-dialog").addEventListener("cancel", cancelWindow);
+$("#repair-done").onclick = async () => {
+  const btn = $("#repair-done"); busy(btn, true, "Saving…");
+  try {
+    const h = await api("/api/heb/window/done", {});
+    if (h.error) { $("#repair-error").textContent = h.error; return; }
+    $("#repair-dialog").close();
+    if (h.found.includes("cartItemV2")) {
+      banner("good", "HEB connection fixed. Press <b>Add to HEB cart…</b> again.");
+    } else {
+      banner("warn", "The planner didn't see an add to cart in that window, so nothing changed. " + repairButton);
+    }
+  } catch (e) { $("#repair-error").textContent = e.message; }
+  finally { busy(btn, false); }
+};
+
+// ---- Card menu (the ••• on a photo) ----
+function openMenu(button, items) {
+  const m = $("#card-menu");
+  m.innerHTML = items.map((it, i) => `<button role="menuitem" class="${it.danger ? "danger" : ""}" data-i="${i}">${esc(it.label)}</button>`).join("");
+  m.onclick = (ev) => { const b = ev.target.closest("[data-i]"); if (b) { closeMenu(); items[Number(b.dataset.i)].run(); } };
+  m.hidden = false;
+  const r = button.getBoundingClientRect(), w = m.offsetWidth;
+  m.style.left = `${Math.max(8, Math.min(window.scrollX + r.right - w, window.scrollX + document.documentElement.clientWidth - w - 8))}px`;
+  m.style.top = `${window.scrollY + r.bottom + 6}px`;
+  m.querySelector("button")?.focus();
+}
+function closeMenu() { $("#card-menu").hidden = true; }
+document.addEventListener("click", (ev) => { if (!ev.target.closest("#card-menu, .more")) closeMenu(); });
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeMenu(); });
+
+// ---- Changing a product ----
+let changing = null;
+function isoDaysFromNow(n) { const d = new Date(); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); }
+function openChange(item) {
+  const line = plan.lines.find((l) => l.item === item);
+  changing = item;
+  $("#change-title").textContent = `Change ${item}`;
+  $("#change-current").innerHTML = line && line.product
+    ? `Now: ${ext(line.product_url, line.product)}${line.price != null ? " · " + money(line.price) : ""}` : "No product chosen yet.";
+  $("#change-q").value = item;
+  showQty(line);
+  $("#change-rows").innerHTML = ""; $("#change-status").textContent = "";
+  $("#change-dialog").showModal();
+  searchProducts();
+}
+const UNIT_CHOICES = {g: ["oz", "lb", "g"], ml: ["cup", "tbsp", "tsp", "fl oz", "ml"]};
+function showQty(line) {
+  const form = $("#qty-form");
+  form.hidden = !(line && line.product);
+  if (form.hidden) return;
+  const ru = line.recipe_unit;
+  const choices = [...new Set([...(UNIT_CHOICES[ru] || [ru, "ea"]), line.pkg_unit].filter(Boolean))];
+  $("#pkg-unit").innerHTML = choices.map((u) => `<option>${esc(u)}</option>`).join("");
+  $("#qty-need").textContent = `This week's recipes need ${line.need}` + (line.on_hand ? ` (you have ${line.on_hand})` : "") + ".";
+  if (line.size_unknown) {          // say it in the recipe's unit: "1 bulb ≈ 10 cloves"
+    $("#pkg-qty").value = ""; $("#pkg-unit").value = choices[0];
+  } else {
+    $("#pkg-qty").value = line.pkg_qty; $("#pkg-unit").value = line.pkg_unit;
+  }
+  $("#buy-n").value = line.your_count ? line.buy : "";
+}
+$("#qty-form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const line = plan.lines.find((l) => l.item === changing);
+  try {
+    const raw = $("#pkg-qty").value, qty = Number(raw), unit = $("#pkg-unit").value;
+    if (raw !== "" && qty > 0 && (qty !== Number(line.pkg_qty) || unit !== line.pkg_unit)) {
+      await api("/api/products/size", {item: changing, pkg_qty: qty, pkg_unit: unit});
+    }
+    const n = $("#buy-n").value;
+    plan = await api(`/api/plans/${plan.id}/buy`, {item: changing, packages: n === "" ? null : Number(n)});
+    renderPlan(); $("#change-dialog").close();
+    const now = plan.lines.find((l) => l.item === changing && l.buy) || {};
+    toast(`${changing}: buying ${now.buy ?? 0}`);
+  } catch (e) { $("#change-status").innerHTML = `<span class="missing">${failure(e)}</span>`; }
+};
+let found = [];
+async function searchProducts() {
+  const q = $("#change-q").value.trim(); if (!q) return;
+  $("#change-status").textContent = "Searching HEB…"; $("#change-rows").innerHTML = "";
+  try {
+    found = await api(`/api/products?q=${encodeURIComponent(q)}`);
+    $("#change-status").textContent = found.length ? "" : "No products found. Try other words.";
+    $("#change-rows").innerHTML = found.map((p, i) => `
+      <div class="result">
+        ${p.image ? `<img src="${esc(p.image)}" alt="" loading="lazy">` : `<div class="noimg"></div>`}
+        <div>${ext(p.url, p.name, "name")} <span class="ext">↗</span>
+          <div class="note">${esc(p.pkg_qty)} ${esc(p.pkg_unit)}${p.aisle ? " · " + esc(p.aisle) : ""}</div></div>
+        <div class="num"><b>${money(p.price)}</b></div>
+        <button class="btn small primary" data-pick="${i}">Use this</button>
+      </div>`).join("");
+  } catch (e) { $("#change-status").innerHTML = `<span class="missing">${failure(e)}</span>`; }
+}
+$("#change-search").onsubmit = (ev) => { ev.preventDefault(); searchProducts(); };
+$("#change-rows").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-pick]"); if (!b) return;
+  const product = found[Number(b.dataset.pick)];
+  try {
+    await api("/api/products/pin", {item: changing, product});
+    $("#change-dialog").close(); toast(`${changing}: ${product.name}`);
+    plan = await api(`/api/plans/${plan.id}`); renderPlan();
+  } catch (e) { $("#change-status").innerHTML = `<span class="missing">${failure(e)}</span>`; }
+});
+$("#change-have").onclick = async () => {
+  try {   // "enough" for this week; it comes back on next week's list
+    await api("/api/pantry", {item: changing, qty: null, expires_on: isoDaysFromNow(7)});
+    $("#change-dialog").close(); toast(`${changing} is in your pantry for this week`);
+    plan = await api(`/api/plans/${plan.id}`); renderPlan();
+  } catch (e) { $("#change-status").innerHTML = `<span class="missing">${failure(e)}</span>`; }
+};
+
+// ---- This week ----
+function recipeCard(r, {actions, badge} = {}) {
+  return `
+    <article class="card ${locked.has(r.id) ? "kept" : ""}">
+      <div class="photo">${photo(r, r.url)}
+        ${badge ? `<span class="badge">${esc(badge)}</span>` : ""}
+        <button class="more" data-more="${esc(r.id)}" aria-label="More for ${esc(r.title)}">•••</button>
+      </div>
+      <h3>${ext(r.url, r.title)}</h3>
+      ${r.author ? `<div class="by">${esc(r.author)}</div>` : ""}
+      ${r.rating ? `<div class="rate">${starRow(r.rating)}${r.rating_count ? ` <span>${r.rating_count.toLocaleString()}</span>` : ""}</div>` : ""}
+      ${r.minutes ? `<div class="time">${minutes(r.minutes)}</div>` : ""}
+      ${actions || ""}
+    </article>`;
+}
+function renderPlan() {
+  $("#week-empty").hidden = !!plan;
+  $("#week").hidden = !plan;
+  if (!plan) { $("#plan-label").textContent = ""; return; }
+  $("#plan-label").textContent = plan.status === "ordered"
+    ? `${weekOf(plan.created_at)} · ${plan.ordered_via === "list" ? "on your HEB list" : "ordered"}`
+    : "Draft · saved to your history when you add it to your HEB cart or a list";
+  const buying = plan.lines.filter((l) => l.buy);
+  $("#s-cost").textContent = money(plan.cost);
+  $("#s-items").textContent = buying.length;
+  $("#s-waste").textContent = plan.waste.toFixed(1);
+  $("#s-unmatched").textContent = plan.unmatched;
+  $("#s-unmatched-box").classList.toggle("alert", plan.unmatched > 0);
+  $("#list-meta").textContent = `for ${plan.recipes.length} recipes`;
+  $("#match").textContent = plan.unmatched ? `Find HEB products (${plan.unmatched})` : "Find HEB products";
+  $("#match").disabled = !plan.unmatched;
+  $("#review").hidden = plan.ordered_via !== "cart";
+  $("#cart").hidden = $("#add-list").hidden = plan.status === "ordered";
+
+  $("#cards").innerHTML = plan.recipes.map((r) => recipeCard(r, {
+    badge: locked.has(r.id) ? "Kept" : "",
+    actions: `<div class="actions">
+      <button class="btn small" data-lock="${esc(r.id)}" aria-pressed="${locked.has(r.id)}">${locked.has(r.id) ? "Kept" : "Keep"}</button>
+      <button class="btn small" data-swap="${esc(r.id)}">Swap</button>
+      <button class="btn small" data-rate="${esc(r.id)}">Rate</button>
+    </div>`})).join("");
+
+  const skip = plan.not_buying || [];
+  $("#not-buying").hidden = !skip.length;
+  $("#not-buying").innerHTML = skip.length ? "Not buying: " + skip.map((n) => `${esc(n.item)} <span class="note">(${esc(n.why)})</span>`).join(" · ") : "";
+  $("#lines").innerHTML = buying.map((l) => `
+    <div class="row">
+      <div><span class="item">${esc(l.item)}</span>${l.used_by.length > 1 ? `<span class="shared">${l.used_by.length} recipes</span>` : ""}${l.optional ? `<span class="opt" title="Every recipe marks it optional (for serving, garnish). Change → Buy 0 drops it.">optional</span>` : ""}
+        <div class="note">${esc(l.used_by.join(", "))}</div></div>
+      <div class="hide-sm">${esc(l.need)}${l.on_hand ? `<div class="note">have ${esc(l.on_hand)}</div>` : ""}${l.leftover ? `<div class="note">${esc(l.leftover)} left over</div>` : ""}</div>
+      <div class="num">${l.buy}</div>
+      <div class="product">${l.product ? `${ext(l.product_url, l.product)} <span class="ext">↗</span>` : `<span class="missing">No product yet</span>`}
+        ${l.size_unknown ? `<div class="note missing">Package size unknown, so buying 1. Use Change to set it.</div>` : ""}
+        ${l.your_count ? `<div class="note">your count</div>` : ""}</div>
+      <div class="num">${l.cost ? money(l.cost) : ""}</div>
+      <div><button class="btn small" data-change="${esc(l.item)}" ${plan.status === "ordered" ? "disabled" : ""}>Change</button></div>
+    </div>`).join("");
+}
+
+async function newPlan(extra = {}) {
+  const btn = $("#new-plan"); busy(btn, true, "Planning…");
+  try {
+    plan = await api("/api/plans", {
+      k: Number($("#k").value), max_minutes: Number($("#max-min").value) || null,
+      include: [...locked], exclude: [...swappedOut], ...extra});
+    banner("", ""); renderPlan();
+  } catch (e) { banner("warn", esc(e.message)); }
+  finally { busy(btn, false); }
+}
+$("#new-plan").onclick = () => newPlan();
+$("#lines").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-change]"); if (b) openChange(b.dataset.change);
+});
+function swap(id) {
+  swappedOut.add(id); locked.delete(id);
+  const keep = plan.recipes.map((r) => r.id).filter((r) => r !== id);    // replace only this one
+  $("#k").value = String(plan.recipes.length);
+  newPlan({include: keep});
+}
+$("#cards").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button"); if (!b) return;
+  if (b.dataset.lock) {
+    const id = b.dataset.lock; locked.has(id) ? locked.delete(id) : locked.add(id); renderPlan();
+  } else if (b.dataset.swap) swap(b.dataset.swap);
+  else if (b.dataset.rate) openRate(plan.recipes.find((x) => x.id === b.dataset.rate));
+  else if (b.dataset.more) {
+    const r = plan.recipes.find((x) => x.id === b.dataset.more);
+    openMenu(b, [{label: "Remove from my recipes", danger: true, run: () => removeRecipe(r, true)}]);
+  }
+});
+
+$("#match").onclick = async () => {
+  const btn = $("#match"); busy(btn, true, "Searching…");
+  const box = $("#match-box"), log = $("#match-log");
+  box.hidden = false; log.innerHTML = ""; $("#match-bar").style.width = "0";
+  $("#match-title").textContent = "Finding HEB products…";
+  try {
+    let job = await api(`/api/plans/${plan.id}/match`, {});
+    while (!job.done) {
+      await new Promise((r) => setTimeout(r, 1500));
+      job = await api(`/api/jobs/${job.id}`);
+      const n = job.items.length, total = job.total || 0;
+      $("#match-title").textContent = total ? `Finding HEB products… ${n} of ${total}` : "Starting…";
+      $("#match-bar").style.width = total ? `${(100 * n / total).toFixed(0)}%` : "0";
+      log.innerHTML = job.items.map((i) => `<li>${i.product
+        ? `✓ ${esc(i.item)} → ${esc(i.product)} ${money(i.price)}`
+        : `<span class="missing">? ${esc(i.item)}: ${esc(i.error || "no matching product")}</span>`}</li>`).join("");
+      log.scrollTop = log.scrollHeight;
+    }
+    if (job.error) { $("#match-title").innerHTML = `<span class="missing">${failure({message: job.error, signIn: job.sign_in})}</span>`; }
+    else { $("#match-title").textContent = `Done: ${job.items.filter((i) => i.product).length} of ${job.total} found.`; }
+    plan = await api(`/api/plans/${plan.id}`); renderPlan();
+  } catch (e) { $("#match-title").innerHTML = `<span class="missing">${failure(e)}</span>`; }
+  finally { busy(btn, false); renderPlan(); refreshHeb(); }
+};
+
+$("#cart").onclick = async () => {
+  try {
+    const c = await api(`/api/plans/${plan.id}/cart`);
+    if (!c.adds.length) { toast("Nothing to add yet: find HEB products first."); return; }
+    $("#cart-rows").innerHTML = c.adds.map((a) => `<div class="cart-row"><b>${a.qty}×</b><div>${esc(a.product)}</div><div class="num">${money(a.price * a.qty)}</div></div>`).join("");
+    $("#cart-skipped").textContent = c.skipped.length ? `Not added (no product yet): ${c.skipped.join(", ")}` : "";
+    $("#cart-confirm").textContent = `Add ${c.adds.length} items to cart`;
+    $("#cart-dialog").showModal();
+  } catch (e) { banner("warn", failure(e)); }
+};
+$("#cart-confirm").onclick = async () => {
+  const btn = $("#cart-confirm"); busy(btn, true, "Adding…");
+  try {
+    const r = await api(`/api/plans/${plan.id}/cart`, {confirm: true});
+    $("#cart-dialog").close();
+    if (r.failed.length) {
+      banner("warn", `Added ${r.added} items. Not added: ${esc(r.failed.map((f) => f.item).join(", "))}.`
+        + (r.repair ? " HEB changed its website. " + repairButton : ""));
+      plan = await api(`/api/plans/${plan.id}`); renderPlan(); return;
+    }
+    banner("good", `Added ${r.added} items to your HEB cart. Edit it on <a href="https://www.heb.com/cart" target="_blank" rel="noopener">heb.com</a>, then press <b>Check my HEB cart</b> so the planner learns from your changes.`);
+    plan = await api(`/api/plans/${plan.id}`); renderPlan();
+  } catch (e) { $("#cart-dialog").close(); banner("warn", failure(e)); refreshHeb(); }
+  finally { busy(btn, false); }
+};
+$("#add-list").onclick = async () => {
+  try {
+    const l = await api(`/api/plans/${plan.id}/list`);
+    if (!l.items.length) { toast("Nothing to put on a list"); return; }
+    const named = l.items.filter((i) => !i.product_id).length;
+    $("#list-title").textContent = `Make HEB list "${l.name}"?`;
+    $("#list-note").textContent = `${l.items.length} items. A list you already have with this name is replaced.`
+      + (named ? ` ${named} without an HEB product go on by name.` : "");
+    $("#list-rows").innerHTML = l.items.map((i) => `<div class="cart-row"><b>${i.quantity}×</b>
+      <div>${i.product ? esc(i.product) : `${esc(i.item)} <span class="note">(by name)</span>`}</div>
+      <div class="num">${i.price != null ? money(i.price * i.quantity) : ""}</div></div>`).join("");
+    $("#list-confirm").textContent = `Make list with ${l.items.length} items`;
+    $("#list-dialog").showModal();
+  } catch (e) { banner("warn", failure(e)); }
+};
+$("#list-confirm").onclick = async () => {
+  const btn = $("#list-confirm"); busy(btn, true, "Making list…");
+  try {
+    const r = await api(`/api/plans/${plan.id}/list`, {confirm: true});
+    $("#list-dialog").close();
+    banner("good", `Made your HEB list "${esc(r.name)}" with ${r.items} items${r.replaced ? " (it replaced the old one)" : ""}.
+      <a href="https://www.heb.com/shopping-list" target="_blank" rel="noopener">Open your lists on heb.com</a>`);
+    plan = await api(`/api/plans/${plan.id}`); renderPlan();
+  } catch (e) { $("#list-dialog").close(); banner("warn", failure(e)); refreshHeb(); }
+  finally { busy(btn, false); }
+};
+
+$("#review").onclick = async () => {
+  const btn = $("#review"); busy(btn, true, "Checking…");
+  try {
+    const out = await api(`/api/plans/${plan.id}/review`, {});
+    const kept = out.filter((o) => o.action === "kept").length;
+    banner("info", `Kept ${kept} of ${out.length}. Removed: ${esc(out.filter((o) => o.action === "removed").map((o) => o.item).join(", ") || "none")}.`);
+  } catch (e) { banner("warn", failure(e)); refreshHeb(); }
+  finally { busy(btn, false); }
+};
+
+// ---- Cooked / rating ----
+let rating = {}, cookedFor = null, cookedRating = 0;   // rating: recipe id -> {rating, again}
+function drawStars(el, value) {
+  el.innerHTML = [1, 2, 3, 4, 5].map((n) => `<button type="button" class="${n <= value ? "on" : ""}" data-n="${n}" aria-label="${n} stars">★</button>`).join("");
+}
+function openRate(r) {
+  const mine = rating[r.id] || {};
+  cookedFor = r; cookedRating = mine.rating || 0;
+  $("#cooked-title").textContent = `Rate ${r.title}`;
+  $("#cooked-again").checked = !!mine.again;
+  drawStars($("#cooked-stars"), cookedRating);
+  $("#cooked-dialog").showModal();
+}
+$("#cooked-stars").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button"); if (!b) return;
+  cookedRating = Number(b.dataset.n); drawStars($("#cooked-stars"), cookedRating);
+});
+$("#cooked-save").onclick = async () => {
+  if (!cookedRating) { toast("Pick 1 to 5 stars"); return; }
+  try {
+    await api(`/api/recipes/${encodeURIComponent(cookedFor.id)}/rate`, {
+      rating: cookedRating, again: $("#cooked-again").checked});
+    rating[cookedFor.id] = {rating: cookedRating, again: $("#cooked-again").checked};
+    $("#cooked-dialog").close(); toast(`Rated ${cookedFor.title}`);
+    if (!$("#tab-recipes").hidden) loadRecipes();
+  } catch (e) { toast(e.message); }
+};
+document.querySelectorAll("dialog [data-close]").forEach((b) => b.onclick = () => b.closest("dialog").close());
+
+// ---- Recipes ----
+let recipes = [], showingRemoved = false, removedCount = 0;
+async function loadRecipes() {
+  const [lib, gone] = await Promise.all([api("/api/recipes"), api("/api/recipes?removed=1")]);
+  removedCount = gone.length;
+  for (const r of [...lib, ...gone]) rating[r.id] = {rating: r.rating, again: r.again};
+  recipes = showingRemoved ? gone : lib;
+  renderRecipes();
+}
+function renderRecipes() {
+  const q = $("#q").value.trim().toLowerCase(), sort = $("#sort").value;
+  const rows = recipes.filter((r) => !q || r.title.toLowerCase().includes(q)
+    || (r.author || "").toLowerCase().includes(q) || r.tags.some((t) => t.toLowerCase().includes(q)));
+  const by = {
+    title: (a, b) => a.title.localeCompare(b.title),
+    preference: (a, b) => b.preference - a.preference,
+    minutes: (a, b) => (a.minutes ?? 1e9) - (b.minutes ?? 1e9),
+    last_cooked: (a, b) => (b.last_cooked || "").localeCompare(a.last_cooked || ""),
+    rating: (a, b) => (b.site_rating || 0) - (a.site_rating || 0),
+  }[sort];
+  rows.sort(by);
+  $("#recipes-title").textContent = showingRemoved ? "Removed recipes" : "Saved Recipes";
+  $("#recipes-count").textContent = `${recipes.length} recipe${recipes.length === 1 ? "" : "s"}`
+    + (showingRemoved ? " · restore any to plan with it again" : "");
+  $("#show-removed").textContent = showingRemoved ? "Back to saved recipes" : `Removed (${removedCount})`;
+  $("#show-removed").setAttribute("aria-pressed", showingRemoved);
+  $("#recipe-grid").innerHTML = rows.length ? rows.map((r) => recipeCard(
+    {...r, rating: r.site_rating},
+    {badge: showingRemoved ? "" : locked.has(r.id) ? "In next plan" : "",
+     actions: (r.last_cooked ? `<div class="time">Cooked ${weekOf(r.last_cooked).replace("Week of", "the week of")}</div>` : "")
+       + (showingRemoved
+         ? `<div class="actions"><button class="btn small" data-restore="${esc(r.id)}">Restore</button></div>`
+         : `<div class="actions">
+             <button class="btn small" data-plan="${esc(r.id)}" aria-pressed="${locked.has(r.id)}">${locked.has(r.id) ? "✓ In next plan" : "+ Add to plan"}</button>
+             <button class="btn small" data-rate="${esc(r.id)}">${r.rating ? `<span aria-label="You rated it ${r.rating} stars">${"★".repeat(r.rating)}</span>` : "Rate"}</button>
+           </div>`)}
+  )).join("") : `<div class="empty" style="grid-column: 1 / -1">${showingRemoved ? "Nothing removed." : "No recipes match."}</div>`;
+}
+$("#q").oninput = renderRecipes;
+$("#sort").onchange = renderRecipes;
+$("#show-removed").onclick = () => { showingRemoved = !showingRemoved; loadRecipes(); };
+$("#show-add").onclick = () => {
+  const f = $("#add-panel"); f.hidden = !f.hidden;
+  $("#show-add").setAttribute("aria-expanded", !f.hidden);
+  if (!f.hidden) (addMode === "link" ? $("#import-url") : $("#paste-text")).focus();
+};
+let addMode = "link";
+function showAddMode(mode) {
+  addMode = mode;
+  document.querySelectorAll(".seg button").forEach((b) => b.setAttribute("aria-selected", b.dataset.mode === mode));
+  $("#import-form").hidden = mode !== "link";
+  $("#paste-form").hidden = mode !== "text";
+  $("#paste-check").hidden = true;
+}
+document.querySelectorAll(".seg button").forEach((b) => b.onclick = () => showAddMode(b.dataset.mode));
+function countIngredients() {
+  const n = $("#pc-ingredients").value.split("\n").filter((l) => l.trim()).length;
+  $("#pc-count").textContent = `${n} ingredient${n === 1 ? "" : "s"}`;
+}
+$("#pc-ingredients").oninput = countIngredients;
+$("#paste-form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  try {
+    const r = await api("/api/recipes/read-text", {text: $("#paste-text").value});
+    $("#pc-title").value = r.title; $("#pc-minutes").value = r.minutes ?? "";
+    $("#pc-servings").value = r.servings ?? ""; $("#pc-ingredients").value = r.ingredients.join("\n");
+    countIngredients();
+    $("#paste-form").hidden = true; $("#paste-check").hidden = false;
+    if (!r.ingredients.length) toast("No ingredients found; type them in, one per line");
+    $("#pc-title").focus();
+  } catch (e) { toast(e.message); }
+};
+$("#paste-back").onclick = () => { $("#paste-check").hidden = true; $("#paste-form").hidden = false; };
+$("#paste-check").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const job = await runRecipeJob(() => api("/api/recipes/import-text", {
+    title: $("#pc-title").value, minutes: $("#pc-minutes").value, servings: $("#pc-servings").value,
+    ingredients: $("#pc-ingredients").value.split("\n")}), "Adding your recipe");
+  if (job && job.done && !job.error) {
+    $("#paste-form").reset(); $("#paste-check").reset(); showAddMode("text");
+    $("#add-panel").hidden = true; $("#show-add").setAttribute("aria-expanded", false);
+  }
+};
+async function removeRecipe(r, removed) {
+  await api(`/api/recipes/${encodeURIComponent(r.id)}/remove`, {removed});
+  if (removed) locked.delete(r.id);
+  toast(removed ? `Removed ${r.title}` : `Restored ${r.title}`);
+  loadRecipes();
+}
+$("#recipe-grid").addEventListener("click", (ev) => {
+  const b = ev.target.closest("button"); if (!b) return;
+  const r = recipes.find((x) => x.id === (b.dataset.more || b.dataset.restore || b.dataset.plan || b.dataset.rate));
+  if (!r) return;
+  if (b.dataset.restore) removeRecipe(r, false);
+  else if (b.dataset.rate) openRate(r);
+  else if (b.dataset.plan) {
+    locked.has(r.id) ? locked.delete(r.id) : locked.add(r.id); swappedOut.delete(r.id);
+    renderRecipes(); toast(locked.has(r.id) ? "It'll be in your next plan" : "Taken out of next plan");
+  } else if (showingRemoved) {
+    openMenu(b, [{label: "Restore to my recipes", run: () => removeRecipe(r, false)}]);
+  } else {
+    openMenu(b, [{label: r.source === "nyt" ? "Remove (stays saved on NYT)" : "Remove",
+                  danger: true, run: () => removeRecipe(r, true)}]);
+  }
+});
+
+// ---- Pantry ----
+let pantryData = null;
+async function loadPantry() { pantryData = await api("/api/pantry"); renderPantry(); }
+function renderPantry() {
+  const d = pantryData;
+  $("#known-items").innerHTML = d.known.map((k) => `<option value="${esc(k)}">`).join("");
+  $("#pantry-rows").innerHTML = d.items.length ? d.items.map((p) => `
+    <div class="prow">
+      <div><span class="item">${esc(p.item)}</span>${p.staple ? `<span class="shared">staple</span>` : ""}
+        ${p.covers.length ? `<div class="note">covers ${esc(p.covers.join(", "))}</div>` : ""}</div>
+      <div>${p.qty === 0 ? `<span class="missing">out</span>` : esc(p.amount)}</div>
+      <div class="hide-sm ${p.expired ? "expired" : "meta"}">${p.expires_on ? "use by " + esc(p.expires_on) + (p.expired ? " (past)" : "") : ""}</div>
+      <div class="toolbar">
+        <button class="btn small" data-edit="${esc(p.item)}">Edit</button>
+        <button class="btn small" data-remove="${esc(p.item)}">Remove</button>
+      </div>
+    </div>`).join("") : `<div class="empty">Nothing yet. Add what you have, or it fills in with leftovers after you order.</div>`;
+  $("#staples").innerHTML = d.staples.length
+    ? d.staples.map((s) => `<span class="chip">${esc(s)}<button data-unstaple="${esc(s)}" aria-label="Not a staple">×</button></span>`).join("")
+    : `<span class="meta">None yet.</span>`;
+}
+let covers = new Map();          // ingredient -> chosen?
+function drawCovers() {
+  $("#p-covers").innerHTML = [...covers].map(([c, on]) =>
+    `<button type="button" class="pick" aria-pressed="${on}" data-cover="${esc(c)}">${esc(c)}</button>`).join("")
+    || `<span class="note">nothing else</span>`;
+}
+async function suggestCovers() {
+  const item = $("#p-item").value.trim(); if (!item) return;
+  const {suggested} = await api(`/api/substitutes?item=${encodeURIComponent(item)}`);
+  const known = new Set(pantryData ? pantryData.known : []);
+  for (const c of suggested) if (!covers.has(c)) covers.set(c, known.has(c));   // ones your recipes use start chosen
+  drawCovers();
+}
+let suggestTimer;
+$("#p-item").addEventListener("input", () => {
+  if ($("#p-item").readOnly) return;
+  for (const [c, on] of covers) if (!on) covers.delete(c);                     // drop old unchosen ideas
+  clearTimeout(suggestTimer); suggestTimer = setTimeout(suggestCovers, 350);
+});
+$("#p-covers").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-cover]"); if (!b) return;
+  covers.set(b.dataset.cover, !covers.get(b.dataset.cover)); drawCovers();
+});
+$("#p-cover-add").addEventListener("keydown", (ev) => {
+  if (ev.key !== "Enter") return;
+  ev.preventDefault();
+  const c = ev.target.value.trim().toLowerCase(); if (!c) return;
+  covers.set(c, true); ev.target.value = ""; drawCovers();
+});
+function resetPantryForm() {
+  $("#pantry-form").reset(); $("#p-save").textContent = "Add"; $("#p-item").readOnly = false;
+  covers = new Map(); drawCovers();
+}
+$("#pantry-form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const qty = $("#p-qty").value;
+  try {
+    pantryData = await api("/api/pantry", {item: $("#p-item").value, qty: qty === "" ? null : Number(qty),
+      unit: $("#p-unit").value, expires_on: $("#p-expires").value || null,
+      covers: [...covers].filter(([, on]) => on).map(([c]) => c)});
+    toast(`Saved ${$("#p-item").value}`); resetPantryForm(); renderPantry();
+  } catch (e) { toast(e.message); }
+};
+$("#pantry-rows").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("button"); if (!b) return;
+  if (b.dataset.remove) {
+    pantryData = await api("/api/pantry/remove", {item: b.dataset.remove}); renderPantry();
+  } else if (b.dataset.edit) {
+    const p = pantryData.items.find((x) => x.item === b.dataset.edit);
+    $("#p-item").value = p.item; $("#p-item").readOnly = true;
+    // Shown in the unit it's stored in (g, ml or a count), so editing never rounds it.
+    $("#p-qty").value = p.qty == null ? "" : Math.round(p.qty * 100) / 100;
+    if (![...$("#p-unit").options].some((o) => o.value === p.unit)) $("#p-unit").add(new Option(p.unit));
+    $("#p-unit").value = p.unit; $("#p-expires").value = p.expires_on || "";
+    covers = new Map(p.covers.map((c) => [c, true])); drawCovers(); suggestCovers();
+    $("#p-save").textContent = "Save"; window.scrollTo({top: 0, behavior: "smooth"}); $("#p-qty").focus();
+  }
+});
+$("#staples").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-unstaple]"); if (!b) return;
+  pantryData = await api("/api/staples", {item: b.dataset.unstaple, staple: false}); renderPantry();
+});
+$("#staple-form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const item = $("#s-item").value.trim(); if (!item) return;
+  pantryData = await api("/api/staples", {item, staple: true}); $("#s-item").value = ""; renderPantry();
+};
+
+// ---- Adding recipes (NYT sync, links) ----
+async function runRecipeJob(start, label) {
+  const box = $("#recipe-job"), log = $("#recipe-job-log");
+  const buttons = [$("#sync-nyt"), $("#import-go"), $("#paste-add")];
+  buttons.forEach((b) => b.disabled = true);
+  box.hidden = false; log.innerHTML = ""; $("#recipe-job-bar").style.width = "0";
+  $("#recipe-job-title").textContent = `${label}…`;
+  let job = null;
+  try {
+    job = await start();
+    while (!job.done) {
+      await new Promise((r) => setTimeout(r, 1500));
+      job = await api(`/api/jobs/${job.id}`);
+      const n = job.items.length, total = job.total;
+      $("#recipe-job-title").textContent = total == null ? `${label}…`
+        : total === 0 ? "No new recipes; checking for unsaved ones and photos…"
+        : `${label}… ${n} of ${total} (parsing ingredients takes a little while)`;
+      $("#recipe-job-bar").style.width = total ? `${(100 * n / total).toFixed(0)}%` : "0";
+      log.innerHTML = job.items.map((i) => `<li>✓ ${esc(i.item)} <span class="note">${esc(i.detail || "")}</span></li>`).join("")
+        + (job.notes || []).map((t) => `<li>${esc(t)}</li>`).join("");
+      if (n % 3 === 0) loadRecipes();     // new cards appear as they finish
+    }
+    if (job.error) $("#recipe-job-title").innerHTML = `<span class="missing">${failure({message: job.error, signIn: job.sign_in})}</span>`;
+    else if (job.kind === "NYT sync") $("#recipe-job-title").textContent =
+      job.items.length ? `Added ${job.items.length} recipe${job.items.length === 1 ? "" : "s"} from NYT.` : `All ${job.saved} saved NYT recipes are here.`;
+    else $("#recipe-job-title").textContent = `Added ${job.items[0].item}.`;
+    await loadRecipes();
+  } catch (e) { $("#recipe-job-title").innerHTML = `<span class="missing">${failure(e)}</span>`; }
+  finally { buttons.forEach((b) => b.disabled = false); }
+  return job;
+}
+$("#sync-nyt").onclick = () => runRecipeJob(() => api("/api/recipes/sync", {}), "Syncing your NYT recipes");
+$("#import-form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const job = await runRecipeJob(() => api("/api/recipes/import", {url: $("#import-url").value.trim()}), "Reading that recipe");
+  if (job && job.done && !job.error) {
+    $("#import-url").value = ""; $("#add-panel").hidden = true; $("#show-add").setAttribute("aria-expanded", false);
+  }
+};
+
+// ---- History ----
+async function loadHistory() {
+  const plans = await api("/api/plans/history");
+  $("#clear-history").hidden = !plans.length;
+  $("#history").innerHTML = plans.length ? plans.map((p) => `
+    <div class="hist">
+      <div><h3>${esc(weekOf(p.ordered_at))}</h3>
+        <div class="meta">${p.recipes.length} recipes${p.cost != null ? " · " + money(p.cost) : ""}</div></div>
+      <div class="thumbs">${p.recipes.map((r) => `
+        <div class="thumb"><div class="photo">${photo(r)}</div><div class="t">${esc(r.title)}</div></div>`).join("")}</div>
+      <div><button class="btn small" data-view="${p.id}">View</button></div>
+    </div>`).join("") : `<div class="empty">No past plans yet. A plan is saved here when you add it to your HEB cart.</div>`;
+}
+$("#history").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-view]"); if (!b) return;
+  plan = await api(`/api/plans/${b.dataset.view}`);
+  showTab("week"); renderPlan();
+  banner("info", `Viewing ${esc(weekOf(plan.created_at))}. <b>New plan</b> starts a new draft.`);
+});
+
+$("#clear-history").onclick = () => { $("#clear-ratings").checked = false; $("#clear-dialog").showModal(); };
+$("#clear-confirm").onclick = async () => {
+  const btn = $("#clear-confirm"); busy(btn, true, "Clearing…");
+  try {
+    const ratings = $("#clear-ratings").checked;
+    const r = await api("/api/plans/history/clear", {confirm: true, ratings});
+    $("#clear-dialog").close();
+    if (ratings) rating = {};
+    toast(`Cleared ${r.removed} past plan${r.removed === 1 ? "" : "s"}${ratings ? " and your ratings" : ""}`);
+    loadHistory();
+    if (plan && plan.status === "ordered") { plan = null; banner("", ""); renderPlan(); }   // it was just removed
+  } catch (e) { toast(e.message); }
+  finally { busy(btn, false); }
+};
+
+// ---- Tabs ----
+function showTab(tab) {
+  document.querySelectorAll("nav button").forEach((x) => x.setAttribute("aria-selected", x.dataset.tab === tab));
+  for (const t of ["week", "recipes", "pantry", "history"]) $(`#tab-${t}`).hidden = tab !== t;
+  closeMenu();
+}
+document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
+  showTab(b.dataset.tab);
+  if (b.dataset.tab === "history") loadHistory();
+  else if (b.dataset.tab === "recipes") loadRecipes();
+  else if (b.dataset.tab === "pantry") { resetPantryForm(); loadPantry(); }
+  else if (plan) api(`/api/plans/${plan.id}`).then((p) => { plan = p; renderPlan(); });  // pantry may have changed
+});
+
+refreshHeb();
+api("/api/recipes").then((lib) => { for (const r of lib) rating[r.id] = {rating: r.rating, again: r.again}; }).catch(() => {});
+api("/api/plans/latest").then((p) => { plan = p; renderPlan(); })
+  .catch((e) => banner("warn", esc(e.message)));
+</script>
+</body>
+</html>
