@@ -93,6 +93,16 @@ def login(wait_for_user) -> int | None:
     return save(*found)
 
 
+def logout() -> None:
+    """Forget the NYT sign-in here."""
+    if os.environ.get("NYT_S_COOKIE"):
+        raise NotSignedIn("This NYT sign-in comes from NYT_S_COOKIE in .env. Remove it there, "
+                          "then restart the planner.")
+    from nyt_cooking_mcp.config import clear_credentials
+    heb_session.forget(PROFILE)
+    clear_credentials()
+
+
 def signed_in() -> bool:
     """Whether a sign-in is saved (it may have expired; syncing finds out)."""
     try:

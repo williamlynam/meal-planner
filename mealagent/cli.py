@@ -103,7 +103,7 @@ def doctor():
     from . import llm
     ready, fix = llm.status()
     row(ready, f"model {llm.MODEL} via {llm.PROVIDER}", fix)
-    row(bool(heb.STORE_ID), "HEB_STORE_ID is set", "run `mealagent stores <zip>`")
+    row(bool(heb.store_id()), "HEB store chosen", "choose it on the page's Settings")
     for name, mod, expected, check_auth in (
             ("NYT", nyt, [nyt.T_SEARCH, nyt.T_GET, nyt.T_SAVED], nyt.auth_status),
             ("HEB", heb, [heb.T_SEARCH, heb.T_CART_GET, heb.T_CART_ADD_MANY], heb.session_status)):
@@ -129,19 +129,28 @@ def doctor():
 
 @app.command()
 def stores(address: str = typer.Argument(..., help="zip code or address"),
-           radius: int = 10):
-    """List nearby HEB stores so you can set HEB_STORE_ID in .env."""
-    from .sources import heb
-    with heb.server() as s:
-        found = heb.stores(s, address, radius)
+           radius: int = 10,
+           use: str = typer.Option("", "--use", help="shop at this one of the stores listed (its id)")):
+    """List nearby HEB stores, and choose yours with --use (the page's Settings has a map)."""
+    from .sources import heb, heb_stores
+    found = heb_stores.search(address, radius)
+    if use:
+        chosen = next((s for s in found if s["id"] == use), None)
+        if not chosen:
+            con.print(f"[red]No store {use} within {radius} miles of {address}.[/]")
+            raise typer.Exit(1)
+        db.set_setting(db.connect(), "heb_store", chosen)
+        con.print(f"[green]Your store is now {chosen['name']}.[/]")
+        return
+    mine = heb.store_id()
     t = Table(show_edge=False)
     for c in ("store id", "name", "address", "miles"):
         t.add_column(c)
     for st in found:
-        t.add_row(str(st.get("store_id") or st.get("id")), st.get("name", ""),
-                  str(st.get("address", "")), str(st.get("distance_miles") or st.get("distance") or ""))
+        t.add_row(st["id"], st["name"] + (" (yours)" if st["id"] == mine else ""),
+                  f"{st['street']}, {st['city']}", f"{st['miles']:.1f}" if st["miles"] is not None else "")
     con.print(t)
-    con.print("Put your store's id in .env as [bold]HEB_STORE_ID[/].")
+    con.print("Choose one in the page's Settings, or add [bold]--use <store id>[/] to this command.")
 
 
 @login_app.command("nyt")
@@ -157,7 +166,7 @@ def login_nyt(paste: bool = typer.Option(False, "--paste", help="paste the cooki
     from .sources import nyt, nyt_session
     if not paste:
         if server.VNC_PORT:
-            con.print("Sign in from the planner's page instead: Recipes > Sign in to NYT. "
+            con.print("Sign in from the planner's page instead: Settings > Sign in to NYT. "
                       "(Or use --paste here.)")
             raise typer.Exit(1)
         con.print("A browser window will open on NYT's sign-in page. Sign in there.")

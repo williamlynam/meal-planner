@@ -92,7 +92,7 @@ def test_amounts_read_like_a_recipe():
 def test_heb_sign_in_from_the_page(client, monkeypatch, finish, saved):
     import threading
 
-    from mealagent.sources import heb_session, nyt_session
+    from mealagent.sources import heb, heb_session, nyt_session
     answered = threading.Event()
     result = {}
 
@@ -114,7 +114,8 @@ def test_heb_sign_in_from_the_page(client, monkeypatch, finish, saved):
         threading.Event().wait(0.05)
     assert client.get("/api/heb").json() == {"signed_in": saved, "window": "idle", "kind": "login",
                                              "error": None, "found": [], "screen": False,
-                                             "nyt_signed_in": nyt_session.signed_in()}
+                                             "nyt_signed_in": nyt_session.signed_in(),
+                                             "store": heb.store()}
 
 
 def test_sign_in_message_on_page_not_cli_hint(client, monkeypatch):
@@ -682,3 +683,53 @@ def test_nyt_sign_in_needed_says_nyt_not_heb(client, monkeypatch):
                 break
             time.sleep(0.05)
         assert job["sign_in"] == "nyt" and "NYT" in job["error"]
+
+
+def test_choose_a_store_in_settings(client, monkeypatch):
+    from mealagent.sources import heb, heb_stores
+    found = [{"id": "699", "name": "Nogalitos H-E-B", "street": "1601 Nogalitos", "city": "San Antonio, TX",
+              "zip": "78204", "miles": 0.8, "url": "https://www.heb.com/heb-store/tx/x/nogalitos-h-e-b-699"}]
+    monkeypatch.setattr(heb, "STORE_ID", "55")                             # from .env
+    assert client.get("/api/heb").json()["store"] == {"id": "55"}
+    monkeypatch.setattr(heb_stores, "search", lambda near: found if near == "78204" else [])
+    assert client.get("/api/stores?near=78204").json() == found
+    assert client.get("/api/stores?near=").json() == []
+    assert client.post("/api/store", json={"id": "evil"}).status_code == 400
+    assert client.post("/api/store", json={**found[0], "url": "javascript:alert(1)"}).json().get("url") is None
+    client.post("/api/store", json=found[0])
+    store = client.get("/api/heb").json()["store"]                         # your choice beats .env
+    assert store["id"] == "699" and store["name"] == "Nogalitos H-E-B" and "miles" not in store
+    assert heb.store_id() == "699"
+
+
+def test_store_search_failure_is_plain(client, monkeypatch):
+    from mealagent.sources import heb, heb_stores
+
+    def down(near):
+        raise heb.ToolError("timed out")
+
+    monkeypatch.setattr(heb_stores, "search", down)
+    r = client.get("/api/stores?near=78204")
+    assert r.status_code == 502 and "store search" in r.json()["error"]
+
+
+def test_sign_out_from_settings(client, monkeypatch, tmp_path):
+    from mealagent.sources import heb, heb_session, nyt_session
+    profile, auth = tmp_path / "heb-browser", tmp_path / "auth.json"
+    cookies = profile / "Default" / "Network" / "Cookies"
+    cookies.parent.mkdir(parents=True)
+    cookies.write_text("x")
+    (profile / "Default" / "Preferences").write_text("{}")
+    auth.write_text('{"cookies": []}')
+    monkeypatch.setattr(heb_session, "PROFILE", profile)
+    monkeypatch.setattr(heb_session, "AUTH_PATH", auth)
+    monkeypatch.setattr(heb_session, "_close_leftovers", lambda **k: None)
+    assert client.post("/api/signout", json={"site": "other"}).status_code == 400
+    assert client.post("/api/signout", json={"site": "heb"}).json()["signed_in"] is False
+    assert not auth.exists() and not cookies.exists()
+    assert (profile / "Default" / "Preferences").exists()
+    monkeypatch.setenv("NYT_S_COOKIE", "from-env")                         # can't be removed from here
+    r = client.post("/api/signout", json={"site": "nyt"})
+    assert r.status_code == 400 and ".env" in r.json()["error"]
+    monkeypatch.setitem(web.WINDOW, "state", "waiting")
+    assert client.post("/api/signout", json={"site": "heb"}).status_code == 409

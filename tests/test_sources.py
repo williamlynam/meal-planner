@@ -499,3 +499,25 @@ def test_nyt_sign_in_is_kept_only_if_it_works(monkeypatch):
                 nyt_session.save("c", "1")
         assert (nyt.T_LOGIN in [c[0] for c in srv.calls]) is saved
         assert envs == [{"NYT_S_COOKIE": "c", "NYT_USER_ID": "1"}]
+
+
+def test_heb_stores_read_like_the_site(monkeypatch):
+    from mealagent.sources import heb_stores
+
+    def store(number, name, miles, ways):
+        return {"distanceMiles": miles, "store": {
+            "storeNumber": number, "name": name, "latitude": 29.4, "longitude": -98.5,
+            "address": {"streetAddress": "516 S FLORES STREET", "locality": "SAN ANTONIO", "region": "TX",
+                        "postalCode": "78204-1217"},
+            "storeFulfillments": [{"name": w} for w in ways]}}
+
+    monkeypatch.setattr(heb_stores, "request", lambda op, q, v: {"searchStoresByAddress": {"stores": [
+        store(718, "South Flores Market H-E-B", 1.1, ["PICK_UP_IN_STORE"]),
+        store(699, "Nogalitos H-E-B", 0.8, ["CURBSIDE_PICKUP", "CURBSIDE_DELIVERY"])]}})
+    near, far = heb_stores.search("78204")
+    assert (near["id"], near["curbside"], near["delivery"]) == ("699", True, True)
+    assert (far["street"], far["city"], far["zip"]) == ("516 S Flores Street", "San Antonio, TX", "78204")
+    assert far["curbside"] is False
+    assert far["url"] == "https://www.heb.com/heb-store/tx/san-antonio/south-flores-market-h-e-b-718"
+    monkeypatch.setattr(heb_stores, "request", lambda op, q, v: {"searchStoresByAddress": None})
+    assert heb_stores.search("nowhere") == []

@@ -38,18 +38,20 @@ Then connect your accounts, once:
    local model instead, which costs nothing to run, install
    [Ollama](https://ollama.com) (`winget install Ollama.Ollama`, then
    `ollama pull qwen3:4b`) and set `MEALAGENT_LLM=ollama`.
-2. `mealagent stores <your zip>` and put your store's id in `.env` as `HEB_STORE_ID`.
-3. `mealagent login nyt` opens a browser window on NYT's sign-in page; sign in,
-   then press Enter in PowerShell. (The planner's Recipes page
-   has the same thing as **Sign in to NYT**.) If that doesn't work for you,
+2. `mealagent ui` opens the planner. On its **Settings** page, sign in to H‑E‑B and NYT
+   Cooking and choose your store on a map. Steps 3 to 5 do the same from PowerShell, so
+   skip to 6 if you did that.
+3. `mealagent stores <your zip>` lists stores; add `--use <store id>` to choose one.
+4. `mealagent login nyt` opens a browser window on NYT's sign-in page; sign in,
+   then press Enter in PowerShell. If that doesn't work for you,
    `mealagent login nyt --paste` takes two values from your own browser: on
    cooking.nytimes.com while logged in, press F12, then Application > Cookies >
    https://cooking.nytimes.com, and copy the `NYT-S` value and the `regi_id` number
    inside `regi_cookie`.
-4. `mealagent login heb` opens your own Edge (or Chrome) on H‑E‑B's sign-in page;
+5. `mealagent login heb` opens your own Edge (or Chrome) on H‑E‑B's sign-in page;
    sign in, then press Enter in PowerShell. After that the app briefly reopens that
    browser off-screen to renew H‑E‑B's short-lived bot check whenever it talks to H‑E‑B.
-5. `mealagent doctor` checks all of the above and says what to fix.
+6. `mealagent doctor` checks all of the above and says what to fix.
 
 On macOS or Linux the same works with `python3 -m venv .venv`,
 `pip install -e '.[live,dev]'` and `playwright install chromium`.
@@ -86,7 +88,7 @@ the model's work. Allow about 2 GB of memory, as it opens Chrome when it talks t
    mkdir -p data
    ```
 
-   In `.env` set `ANTHROPIC_API_KEY` and `HEB_STORE_ID`.
+   In `.env` set `ANTHROPIC_API_KEY`.
 3. Copy what's inside `server-data` into the server's `data` folder. From the PC:
 
    ```powershell
@@ -100,12 +102,10 @@ the model's work. Allow about 2 GB of memory, as it opens Chrome when it talks t
    docker compose exec mealagent mealagent doctor     # checks the keys and sign-ins
    ```
 
-5. Press **Sign in to HEB**. The HEB window runs on the server and shows inside the
-   page; sign in there and press **I'm signed in**. To paste a password, use the box
-   under the window. **Fix HEB connection** works the same way, and so does
-   **Sign in to NYT** on the Recipes page if you skipped step 1.
-
-Without step 1, set your store with `docker compose exec mealagent mealagent stores <zip>`.
+5. On the **Settings** page, choose your store, then press **Sign in to HEB**. The HEB
+   window runs on the server and shows inside the page; sign in there and press
+   **I'm signed in**. To paste a password, use the box under the window. **Fix HEB
+   connection** works the same way, and so does **Sign in to NYT** if you skipped step 1.
 
 - **Password.** There's none unless you set `MEALAGENT_PASSWORD` in `.env`. Without one,
   any device on your network can use the planner, including filling your HEB cart, so

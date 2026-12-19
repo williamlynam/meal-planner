@@ -50,6 +50,18 @@ def _add_columns(conn) -> None:
     conn.commit()
 
 
+def setting(conn, key: str):
+    """A choice made on the Settings page, or None."""
+    row = conn.execute("SELECT value FROM setting WHERE key=?", (key,)).fetchone()
+    return json.loads(row["value"]) if row else None
+
+
+def set_setting(conn, key: str, value) -> None:
+    conn.execute("INSERT INTO setting (key, value) VALUES (?,?) "
+                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(value)))
+    conn.commit()
+
+
 def upsert_recipe(conn, r: dict, saved: bool = False) -> None:
     """Add or update a recipe. Fields the source didn't give (image, rating) keep
     what was stored; a recipe hidden because it was unsaved on NYT comes back."""

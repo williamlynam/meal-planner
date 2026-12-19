@@ -127,3 +127,9 @@ CREATE TABLE IF NOT EXISTS density (
   item      TEXT PRIMARY KEY,
   g_per_ml  REAL NOT NULL
 );
+
+-- Choices made on the Settings page, as JSON (heb_store: the store you shop at).
+CREATE TABLE IF NOT EXISTS setting (
+  key    TEXT PRIMARY KEY,
+  value  TEXT NOT NULL
+);

@@ -31,21 +31,15 @@ QUERIES = {
 }
 
 
-def _call(op: str, variables: dict, field: str) -> dict:
+def request(op: str, q: str, variables: dict, cookies=None) -> dict:
+    """Send one query to HEB as full text; returns its "data"."""
     import httpx
-
-    from . import heb, heb_session
-    heb._renew()                                         # HEB's bot token, as for every HEB call
-    if not heb_session.signed_in(heb_session.load()):
-        raise AuthRequired("HEB lists need you signed in")
-    from texas_grocery_mcp.auth.session import get_httpx_cookies
     from texas_grocery_mcp.clients.graphql import HEBGraphQLClient
 
-    q = QUERIES[op]
     body = {"operationName": op, "variables": variables, "query": q,
             "extensions": {"persistedQuery": {"version": 1, "sha256Hash": hashlib.sha256(q.encode()).hexdigest()}}}
     try:
-        res = httpx.post(URL, json=body, cookies=get_httpx_cookies(), timeout=30,
+        res = httpx.post(URL, json=body, cookies=cookies, timeout=30,
                          headers={**HEBGraphQLClient._BROWSER_HEADERS, "content-type": "application/json"})
         data = res.json()
     except (httpx.HTTPError, ValueError) as e:
@@ -53,9 +47,19 @@ def _call(op: str, variables: dict, field: str) -> dict:
     if data.get("errors"):
         msg = data["errors"][0].get("message", "unknown error")
         if "auth" in msg.lower() or "login" in msg.lower():
-            raise AuthRequired(f"HEB lists need you signed in ({msg})")
+            raise AuthRequired(f"HEB needs you signed in ({msg})")
         raise ToolError(f"{op} failed: {msg}")
-    out = (data.get("data") or {}).get(field) or {}
+    return data.get("data") or {}
+
+
+def _call(op: str, variables: dict, field: str) -> dict:
+    from . import heb, heb_session
+    heb._renew()                                         # HEB's bot token, as for every HEB call
+    if not heb_session.signed_in(heb_session.load()):
+        raise AuthRequired("HEB lists need you signed in")
+    from texas_grocery_mcp.auth.session import get_httpx_cookies
+
+    out = request(op, QUERIES[op], variables, get_httpx_cookies()).get(field) or {}
     if "code" in out or "title" in out:                  # a ShoppingListErrorV2
         raise ToolError(f"{op} failed: {out.get('message') or out.get('code')}")
     return out

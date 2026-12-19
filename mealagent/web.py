@@ -455,7 +455,52 @@ def heb_status(request: Request) -> Response:
     from .sources import heb_session, nyt_session
     return JSONResponse({**heb_session.status(), "window": WINDOW["state"], "kind": WINDOW["kind"],
                          "error": WINDOW["error"], "found": WINDOW["found"],
-                         "screen": bool(server.VNC_PORT), "nyt_signed_in": nyt_session.signed_in()})
+                         "screen": bool(server.VNC_PORT), "nyt_signed_in": nyt_session.signed_in(),
+                         "store": heb_links.store()})
+
+
+def find_stores(request: Request) -> Response:
+    """H-E-B stores near an address, city or zip."""
+    from .sources import heb_stores
+    near = request.query_params.get("near", "").strip()[:200]
+    if not near:
+        return JSONResponse([])
+    try:
+        return JSONResponse(heb_stores.search(near))
+    except (heb_links.ToolError, heb_links.AuthRequired) as e:
+        return _error(502, f"H-E-B's store search didn't answer. ({str(e)[:200]})")
+
+
+async def choose_store(request: Request) -> Response:
+    """Shop at this store from now on: searches, prices and lists use it."""
+    b = await _body(request)
+    if not str(b.get("id") or "").isdigit():
+        return _error(400, "choose a store")
+    keep = {k: str(b[k])[:200] for k in ("id", "name", "street", "city", "zip") if b.get(k)}
+    url = str(b.get("url") or "")
+    if url.startswith("https://www.heb.com/"):
+        keep["url"] = url[:300]
+    db.set_setting(db.connect(), "heb_store", keep)
+    return JSONResponse(keep)
+
+
+async def sign_out(request: Request) -> Response:
+    """Forget the saved HEB or NYT sign-in."""
+    from .sources import heb_session, nyt_session
+    site = {"heb": heb_session, "nyt": nyt_session}.get((await _body(request)).get("site"))
+    if not site:
+        return _error(400, "sign out of heb or nyt")
+    if WINDOW["state"] != "idle":
+        return _error(409, "finish or cancel the open sign-in window first")
+    if any(not j["done"] for j in JOBS.values()):
+        return _error(409, "wait for what's running to finish first")
+    try:
+        await run_in_threadpool(site.logout)
+    except nyt_session.NotSignedIn as e:
+        return _error(400, str(e))
+    except OSError as e:                                 # the browser still holds its cookies
+        return _error(500, f"Couldn't remove the sign-in: {e}")
+    return heb_status(request)
 
 
 def _run_window(kind: str, url: str | None) -> None:
@@ -714,6 +759,9 @@ def create_app(port: int, password: str | None = None, network: bool = False):
         Route("/api/jobs/{job_id}", get_job),
         Route("/api/heb", heb_status),
         Route("/api/heb/login", heb_login, methods=["POST"]),
+        Route("/api/stores", find_stores),
+        Route("/api/store", choose_store, methods=["POST"]),
+        Route("/api/signout", sign_out, methods=["POST"]),
         Route("/api/nyt/login", nyt_login, methods=["POST"]),
         Route("/api/heb/repair", heb_repair, methods=["POST"]),
         Route("/api/heb/window/done", window_done, methods=["POST"]),
