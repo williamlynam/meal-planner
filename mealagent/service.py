@@ -295,9 +295,11 @@ def add_to_list(conn, plan_id: int, p: Plan) -> dict:
     have with that name) and save the plan to your history.
     Returns {"id", "name", "items", "replaced"}."""
     from .sources import heb, heb_lists
-    items = list_items(conn, p)
+    items, store = list_items(conn, p), heb.store_id()
+    if not store:
+        raise heb.ToolError("choose your H-E-B store in Settings first")
     made = heb_lists.make(week_name(), [{"product_id": i["product_id"], "name": i["item"],
-                                         "quantity": i["quantity"]} for i in items], heb.STORE_ID)
+                                         "quantity": i["quantity"]} for i in items], store)
     _save_ordered(conn, plan_id, p, [l for l in p.lines if l.packages], "listed")
     return made
 

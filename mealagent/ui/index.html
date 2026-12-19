@@ -33,7 +33,12 @@
   nav button:hover { color: var(--text); }
   nav button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
   .spacer { flex: 1; }
-  #heb-status { font-size: 13px; color: var(--muted); padding: 10px 0; }
+  #open-settings { display: inline-flex; align-items: center; gap: 7px; background: none; border: 0; cursor: pointer;
+                   border-bottom: 3px solid transparent; padding: 18px 0 13px; font-weight: 600; color: var(--muted); }
+  #open-settings:hover, #open-settings[aria-selected="true"] { color: var(--text); }
+  #open-settings[aria-selected="true"] { border-bottom-color: var(--accent); }
+  .off-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); margin-right: 6px; }
+  #open-settings .off-dot { margin: 0; }
   .ok-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--good); margin-right: 6px; }
   .linkish { background: none; border: 0; padding: 0; color: var(--muted); text-decoration: underline; cursor: pointer; font-size: inherit; }
   .linkish:hover { color: var(--text); }
@@ -169,6 +174,34 @@
   .prow .item { font-weight: 700; }
   .expired { color: var(--warn); }
 
+  /* Settings */
+  .setting { display: grid; grid-template-columns: 170px minmax(0, 1fr) auto; gap: 18px; align-items: start;
+             padding: 20px 4px; border-bottom: 1px solid var(--line); }
+  .setting:first-child { border-top: 1px solid var(--line); }
+  .setting h3 { font: 700 18px/1.3 var(--serif); margin: 0; }
+  .setting p { margin: 4px 0 0; }
+  .setting .actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+
+  /* Store picker */
+  #store-dialog { width: min(1040px, calc(100vw - 24px)); }
+  #store-dialog .body { max-height: none; overflow: visible; }
+  .store-head { display: flex; justify-content: space-between; align-items: center; }
+  .store-count { text-align: right; min-height: 20px; margin: 8px 0; }
+  .store-panes { display: grid; grid-template-columns: minmax(0, 380px) minmax(0, 1fr); gap: 18px; height: min(56vh, 560px); }
+  #store-rows { overflow: auto; border-top: 1px solid var(--line); position: relative; }
+  #store-map { border-radius: 10px; background: var(--soft); z-index: 0; }
+  .store { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; padding: 14px 8px 14px 2px;
+           border-bottom: 1px solid var(--line); cursor: pointer; }
+  .store.on { background: var(--soft); }
+  .store h4 { margin: 0 0 2px; font-size: 16px; }
+  .store p { margin: 0 0 4px; font-size: 14px; }
+  .store .btn { margin-top: 6px; }
+  .pin { width: 26px; height: 26px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); background: var(--accent);
+         display: grid; place-items: center; box-shadow: 0 1px 3px rgba(0,0,0,.35); }
+  .pin span { transform: rotate(45deg); color: #fff; font: 700 12px/1 var(--sans); }
+  .pin.on { background: var(--text); }
+  .pin.mine { background: var(--good); }
+
   /* Dialogs */
   dialog { border: 0; border-radius: 14px; background: #fff; color: var(--text); padding: 0;
            width: min(620px, calc(100vw - 32px)); box-shadow: 0 18px 60px rgba(0,0,0,.28); }
@@ -217,9 +250,15 @@
     .prow { grid-template-columns: minmax(0, 1fr) auto; }
     .prow .hide-sm { display: none; }
     .page-head h1 { font-size: 26px; }
+    .setting { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+    .setting .actions { justify-content: flex-start; }
+    .store-panes { grid-template-columns: minmax(0, 1fr); grid-template-rows: 200px minmax(0, 1fr); height: 60vh; }
+    #store-map { order: -1; }
     .search-box { min-width: 0; flex: 1 1 100%; }
     .grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 24px 14px; }
-    nav { gap: 16px; }
+    nav { gap: 16px; order: 3; flex-basis: 100%; }
+    nav button { padding-top: 4px; }
+    .topbar .wrap { row-gap: 0; }
   }
 </style>
 </head>
@@ -234,7 +273,10 @@
       <button role="tab" aria-selected="false" data-tab="history">History</button>
     </nav>
     <span class="spacer"></span>
-    <span id="heb-status"></span>
+    <button id="open-settings" aria-selected="false">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>
+      Settings <span class="off-dot" id="settings-dot" title="Something needs setting up" hidden></span>
+    </button>
   </div>
 </div>
 
@@ -316,7 +358,6 @@
       </select>
       <button class="btn" id="show-add" aria-expanded="false">+ Add a recipe</button>
       <button class="btn" id="sync-nyt">Sync NYT recipes</button>
-      <button class="btn" id="nyt-sign-in" data-nyt hidden>Sign in to NYT</button>
       <span class="spacer"></span>
       <button class="btn small outline" id="show-removed" aria-pressed="false">Removed</button>
     </div>
@@ -381,6 +422,17 @@
       <button class="btn outline" id="clear-history" hidden>Clear history</button>
     </div>
     <div id="history"></div>
+  </section>
+
+  <!-- Settings -->
+  <section id="tab-settings" hidden>
+    <div class="page-head">
+      <div>
+        <h1>Settings</h1>
+        <div class="sub">Your accounts, and where you shop.</div>
+      </div>
+    </div>
+    <div id="settings"></div>
   </section>
 
   <!-- Pantry -->
@@ -457,6 +509,34 @@
   <div class="foot">
     <button class="btn" data-close>Cancel</button>
     <button class="btn primary" id="cooked-save">Save</button>
+  </div>
+</dialog>
+
+<dialog id="store-dialog">
+  <div class="body">
+    <div class="store-head"><h3>Select a store</h3><button class="btn small" data-close>Close</button></div>
+    <form id="store-search">
+      <label class="field" for="store-q">Search by street address, city, or zip code</label>
+      <div class="toolbar" style="margin-top: 4px">
+        <input type="search" id="store-q" style="flex: 1; min-width: 0" required>
+        <button class="btn primary" type="submit">Search</button>
+      </div>
+    </form>
+    <div class="meta store-count" id="store-count"></div>
+    <div class="store-panes"><div id="store-rows"></div><div id="store-map"></div></div>
+    <p class="note">This is the planner's store, used for its product searches, prices and lists. Your cart on HEB.com keeps the store you set there.</p>
+  </div>
+</dialog>
+
+<dialog id="signout-dialog">
+  <div class="body">
+    <h3 id="signout-title"></h3>
+    <p id="signout-text"></p>
+    <p class="missing" id="signout-error"></p>
+  </div>
+  <div class="foot">
+    <button class="btn" data-close>Cancel</button>
+    <button class="btn primary" id="signout-confirm">Sign out</button>
   </div>
 </dialog>
 
@@ -636,15 +716,137 @@ function photo(r, href) {                   // the recipe's picture, or a soft t
 
 // ---- HEB sign-in ----
 const signInButton = `<button class="btn small primary" data-sign-in>Sign in to HEB</button>`;
-async function refreshHeb() {
-  try {
-    const h = await api("/api/heb");
-    $("#nyt-sign-in").hidden = h.nyt_signed_in;
-    $("#heb-status").innerHTML = h.signed_in
-      ? `<span class="ok-dot"></span>Signed in to HEB · <button class="linkish" data-repair>Fix HEB connection</button>`
-      : signInButton;
-  } catch (e) { $("#heb-status").textContent = ""; }
+let myStore = null;
+async function refreshHeb() {               // the Settings page, and the dot that points to it
+  let h;
+  try { h = await api("/api/heb"); } catch (e) { return; }
+  myStore = h.store;
+  $("#settings-dot").hidden = !!(h.signed_in && h.store);
+  const account = (name, on, about, site, signIn, more = "") => `
+    <div class="setting"><h3>${name}</h3>
+      <div><span class="${on ? "ok" : "off"}-dot"></span>${on ? "Signed in" : "Not signed in"}
+        <p class="meta">${about}</p>${more}</div>
+      <div class="actions">${on
+        ? `<button class="btn small" ${signIn}>Sign in again</button><button class="btn small outline" data-sign-out="${site}">Sign out</button>`
+        : `<button class="btn small primary" ${signIn}>Sign in to ${site === "heb" ? "HEB" : "NYT"}</button>`}</div></div>`;
+  const s = h.store;
+  $("#settings").innerHTML =
+    account("H‑E‑B account", h.signed_in, "For your cart and your shopping lists.", "heb", "data-sign-in",
+      `<p class="meta">Cart not working? <button class="linkish" data-repair>Fix HEB connection</button></p>`)
+    + `<div class="setting"><h3>H‑E‑B store</h3>
+      <div>${!s ? `<span class="off-dot"></span>No store chosen`
+        : s.name ? `<b>${esc(s.name)}</b><p>${esc(s.street)}<br>${esc(s.city)} ${esc(s.zip)}</p>${s.url ? `<p class="meta">${ext(s.url, "Store details")}</p>` : ""}`
+        : `<b>Store ${esc(s.id)}</b><p class="meta">Set as HEB_STORE_ID in .env. Choosing one here replaces it.</p>`}
+        ${s ? "" : `<p class="meta">Products and prices come from the store you choose.</p>`}</div>
+      <div class="actions"><button class="btn small${s ? "" : " primary"}" data-store>${s ? "Change store" : "Choose store"}</button></div></div>`
+    + account("NYT Cooking", h.nyt_signed_in, "For syncing the recipes you saved there.", "nyt", "data-nyt");
 }
+
+// ---- Choosing a store, the way heb.com does ----
+let storesFound = [], storeMap = null, storePins = [];
+const LEAFLET = "https://unpkg.com/leaflet@1.9.4/dist/leaflet";
+function loadMap() {                        // Leaflet, fetched only when you open the picker
+  return loadMap.ready ||= new Promise((resolve, reject) => {
+    const css = Object.assign(document.createElement("link"), {rel: "stylesheet", href: LEAFLET + ".css",
+      integrity: "sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=", crossOrigin: "anonymous"});
+    const js = Object.assign(document.createElement("script"), {src: LEAFLET + ".js", onload: resolve,
+      integrity: "sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=", crossOrigin: "anonymous"});
+    js.onerror = () => { loadMap.ready = null; js.remove(); css.remove(); reject(new Error("no map")); };
+    document.head.append(css, js);
+  });
+}
+const isMine = (s) => !!myStore && myStore.id === s.id;
+async function openStores() {
+  $("#store-dialog").showModal();
+  const near = myStore && (myStore.zip || myStore.city);
+  if (near && !storesFound.length) { $("#store-q").value = near; findStores(); } else drawStores();
+  $("#store-q").focus();
+}
+async function findStores() {
+  const near = $("#store-q").value.trim(); if (!near) return;
+  const turn = findStores.turn = (findStores.turn || 0) + 1;
+  $("#store-count").textContent = "Searching…";
+  try {
+    const found = await api(`/api/stores?near=${encodeURIComponent(near)}`);
+    if (turn !== findStores.turn) return;                                   // you searched again since
+    storesFound = found;
+    $("#store-count").textContent = found.length ? `${found.length} store${found.length > 1 ? "s" : ""} near "${near}"` : "";
+    drawStores(near);
+  } catch (e) { if (turn === findStores.turn) $("#store-count").innerHTML = `<span class="missing">${esc(e.message)}</span>`; }
+}
+async function drawStores(near) {
+  $("#store-rows").innerHTML = storesFound.length ? storesFound.map((s, i) => `
+    <div class="store" data-i="${i}">
+      <div class="pin${isMine(s) ? " mine" : ""}"><span>${i + 1}</span></div>
+      <div><h4>${esc(s.name)}</h4><p>${esc(s.street)}<br>${esc(s.city)} ${esc(s.zip)}</p>
+        <div class="meta">${s.miles != null ? `${s.miles.toFixed(1)} miles away · ` : ""}${ext(s.url, "Store details")}</div>
+        <div class="meta">${s.curbside ? `Curbside${s.delivery ? " and delivery" : ""}` : "Shop in-store only"}</div>
+        <button class="btn small ${isMine(s) ? "primary" : "outline"}" data-choose>${isMine(s) ? "✓ Selected store" : "Select store"}</button></div>
+    </div>`).join("") : `<div class="empty">${near ? `No H‑E‑B stores near "${esc(near)}". Try a Texas city or zip code.` : "Search to see the stores near you."}</div>`;
+  $("#store-rows").scrollTop = 0;
+  try { await loadMap(); } catch (e) {
+    $("#store-map").innerHTML = `<div class="empty">The map couldn't load. You can still choose from the list.</div>`; return;
+  }
+  if (!storeMap) {
+    $("#store-map").innerHTML = "";
+    storeMap = L.map("store-map").setView([30.2, -97.9], 6);                // Texas
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>'}).addTo(storeMap);
+  }
+  storeMap.invalidateSize();
+  storePins.forEach((p) => p && p.remove());
+  storePins = storesFound.map((s, i) => s.lat == null || s.lng == null ? null
+    : L.marker([s.lat, s.lng], {title: s.name, alt: s.name, zIndexOffset: -i,
+        icon: L.divIcon({className: "", iconSize: [26, 26], iconAnchor: [13, 31],
+          html: `<div class="pin${isMine(s) ? " mine" : ""}"><span>${i + 1}</span></div>`})})
+      .on("click", () => showStore(i, true)).addTo(storeMap));
+  const spots = storePins.filter(Boolean).slice(0, 10).map((p) => p.getLatLng());   // the nearest; zoom out for the rest
+  if (spots.length) storeMap.fitBounds(L.latLngBounds(spots), {padding: [36, 36], maxZoom: 14});
+}
+function showStore(i, fromMap) {            // a store's row and its pin light up together
+  document.querySelectorAll("#store-rows .store").forEach((r, n) => r.classList.toggle("on", n === i));
+  storePins.forEach((p, n) => { if (p) { p.getElement()?.querySelector(".pin").classList.toggle("on", n === i);
+                                         p.setZIndexOffset(n === i ? 1000 : -n); } });
+  const row = document.querySelector(`#store-rows [data-i="${i}"]`);
+  if (fromMap) $("#store-rows").scrollTo({top: row.offsetTop, behavior: "smooth"});
+  else if (storePins[i]) storeMap.panTo(storePins[i].getLatLng());
+}
+$("#store-search").onsubmit = (ev) => { ev.preventDefault(); findStores(); };
+$("#store-rows").addEventListener("click", async (ev) => {
+  const row = ev.target.closest(".store"); if (!row || ev.target.closest("a")) return;
+  const i = Number(row.dataset.i), btn = ev.target.closest("[data-choose]");
+  if (!btn) { showStore(i, false); return; }
+  btn.disabled = true;
+  try {
+    const changed = myStore && !isMine(storesFound[i]);
+    await api("/api/store", storesFound[i]);
+    await refreshHeb(); $("#store-dialog").close();
+    toast(`Shopping at ${storesFound[i].name}`);
+    if (changed) banner("info", "You changed stores. Products you'd already chosen still show the old store's prices.");
+  } catch (e) { btn.disabled = false; $("#store-count").innerHTML = `<span class="missing">${esc(e.message)}</span>`; }
+});
+document.addEventListener("click", (ev) => { if (ev.target.closest("[data-store]")) openStores(); });
+
+// ---- Signing out ----
+let signingOut = null;
+document.addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-sign-out]"); if (!b) return;
+  signingOut = b.dataset.signOut;
+  const heb = signingOut === "heb";
+  $("#signout-title").textContent = heb ? "Sign out of HEB?" : "Sign out of NYT Cooking?";
+  $("#signout-text").textContent = heb
+    ? "The planner can't fill your cart or make lists until you sign in again. Your plans and products stay."
+    : "The planner can't sync your saved recipes until you sign in again. The recipes already here stay.";
+  $("#signout-error").textContent = "";
+  $("#signout-dialog").showModal();
+});
+$("#signout-confirm").onclick = async () => {
+  const btn = $("#signout-confirm"); busy(btn, true, "Signing out…");
+  try { await api("/api/signout", {site: signingOut}); $("#signout-dialog").close(); toast("Signed out"); refreshHeb(); }
+  catch (e) { $("#signout-error").textContent = e.message; }
+  finally { busy(btn, false); }
+};
+
 const repairButton = `<button class="btn small primary" data-repair>Fix HEB connection</button>`;
 function failure(e) {                       // an error message, with the button that fixes it
   return esc(e.message) + (e.signIn === "nyt" ? ` <button class="btn small primary" data-nyt>Sign in to NYT</button>`
@@ -705,7 +907,8 @@ $("#nyt-done").onclick = async () => {
       $("#nyt-retry").hidden = false; btn.hidden = true; return;
     }
     $("#nyt-dialog").close(); refreshHeb();
-    $("#sync-nyt").click();                 // what you signed in for
+    if ($("#tab-settings").hidden) $("#sync-nyt").click();   // what you signed in for
+    else toast("Signed in to NYT");
   } catch (e) { $("#nyt-error").textContent = e.message; }
   finally { busy(btn, false); }
 };
@@ -1312,7 +1515,8 @@ $("#clear-confirm").onclick = async () => {
 // ---- Tabs ----
 function showTab(tab) {
   document.querySelectorAll("nav button").forEach((x) => x.setAttribute("aria-selected", x.dataset.tab === tab));
-  for (const t of ["week", "recipes", "pantry", "history"]) $(`#tab-${t}`).hidden = tab !== t;
+  $("#open-settings").setAttribute("aria-selected", tab === "settings");
+  for (const t of ["week", "recipes", "pantry", "history", "settings"]) $(`#tab-${t}`).hidden = tab !== t;
   closeMenu();
 }
 document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
@@ -1322,6 +1526,8 @@ document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
   else if (b.dataset.tab === "pantry") { resetPantryForm(); loadPantry(); }
   else if (plan) api(`/api/plans/${plan.id}`).then((p) => { plan = p; renderPlan(); });  // pantry may have changed
 });
+
+$("#open-settings").onclick = () => { showTab("settings"); refreshHeb(); };
 
 refreshHeb();
 api("/api/recipes").then((lib) => { for (const r of lib) rating[r.id] = {rating: r.rating, again: r.again}; }).catch(() => {});

@@ -293,6 +293,21 @@ def capture_queries(url: str, answer, timeout_s: float = 900) -> dict[str, str]:
     return {}
 
 
+def forget(profile: Path) -> None:
+    """Sign a planner browser profile out by deleting its cookies."""
+    if not profile.exists():
+        return
+    _close_leftovers(offscreen_only=False, profile=profile)     # it holds its cookie file open
+    for f in (*profile.glob("*/Network/Cookies*"), *profile.glob("*/Cookies*")):
+        f.unlink(missing_ok=True)
+
+
+def logout() -> None:
+    """Forget the HEB sign-in here. (The browser profile too: fresh() reads it back.)"""
+    forget(PROFILE)
+    AUTH_PATH.unlink(missing_ok=True)
+
+
 def status() -> dict:
     """{"signed_in": ...} for the UI: whether HEB's session cookie is saved and unexpired."""
     return {"signed_in": signed_in(load())}

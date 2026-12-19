@@ -1,8 +1,8 @@
 """HEB via the community texas-grocery-mcp server
 (github.com/mgwalkerjr95/texas-grocery-mcp).
 
-Product search works without login but needs a store (HEB_STORE_ID; find yours
-with `mealagent stores <zip>`). Cart reads and writes need an HEB session,
+Product search works without login but needs a store (chosen on the page's Settings,
+or HEB_STORE_ID in .env). Cart reads and writes need an HEB session,
 created once with `mealagent login heb`, which opens your own Chrome or Edge for
 you to sign in (see heb_session.py for why).
 
@@ -16,7 +16,7 @@ import re
 import sys
 from fractions import Fraction
 
-from .. import llm, units
+from .. import db, llm, units
 from ..optimizer import Package
 from .mcp_client import AuthRequired, MCPServer, ToolError, check
 
@@ -25,9 +25,8 @@ CMD = os.environ.get("HEB_MCP_COMMAND") or f'"{sys.executable}" -m mealagent.sou
 T_SEARCH = os.environ.get("HEB_TOOL_SEARCH", "product_search")
 T_CART_GET = os.environ.get("HEB_TOOL_CART_GET", "cart_get")
 T_CART_ADD_MANY = os.environ.get("HEB_TOOL_CART_ADD_MANY", "cart_add_many")
-T_STORES = os.environ.get("HEB_TOOL_STORES", "store_search")
 T_SESSION_STATUS = os.environ.get("HEB_TOOL_SESSION_STATUS", "session_status")
-STORE_ID = os.environ.get("HEB_STORE_ID")                 # your usual store
+STORE_ID = os.environ.get("HEB_STORE_ID")                 # used until you choose one in Settings
 
 PICK_SYSTEM = """You choose the best H-E-B product for a recipe ingredient. The
 recipe_line is what the recipe asks for; the product must be that food.
@@ -59,6 +58,20 @@ def _renew() -> None:
         pass                                              # not signed in yet, or no Chrome/Edge
 
 
+def store() -> dict | None:
+    """Your usual store: the one chosen in Settings ({"id", "name", "street", ...}), else
+    .env's HEB_STORE_ID (just {"id"}), else None."""
+    conn = db.connect()
+    try:
+        return db.setting(conn, "heb_store") or ({"id": STORE_ID} if STORE_ID else None)
+    finally:
+        conn.close()
+
+
+def store_id() -> str | None:
+    return (store() or {}).get("id")
+
+
 def server() -> MCPServer:
     from . import heb_session
     _renew()
@@ -67,8 +80,8 @@ def server() -> MCPServer:
            # heb_session does it in your real browser instead.
            "AUTO_REFRESH_ENABLED": "false", "AUTO_REFRESH_ON_STARTUP": "false",
            "AUTH_STATE_PATH": str(heb_session.AUTH_PATH)}
-    if STORE_ID:
-        env.setdefault("HEB_DEFAULT_STORE", STORE_ID)        # the server's own setting
+    if mine := store_id():
+        env["HEB_DEFAULT_STORE"] = mine                  # the server's own setting
     return MCPServer(CMD, env=env)
 
 
@@ -96,8 +109,8 @@ def _price(p: dict) -> float | None:
 
 def search(srv: MCPServer, query: str, limit: int = 8) -> list[dict]:
     args = {"query": query, "limit": limit, "fields": ["standard"]}   # standard adds brand and size
-    if STORE_ID:
-        args["store_id"] = STORE_ID
+    if mine := store_id():
+        args["store_id"] = mine
     _renew()
     res = srv.call(T_SEARCH, **args)
     products = _products(res)
@@ -227,11 +240,6 @@ def cart_add_many(srv: MCPServer, items: list[dict]) -> dict:
     check(T_CART_ADD_MANY, res)
     done = res.get("added") if isinstance(res, dict) and res.get("added") is not None else items
     return {"added": [str(i["product_id"]) for i in done], "failed": []}
-
-
-def stores(srv: MCPServer, address: str, radius_miles: int = 10) -> list[dict]:
-    res = srv.call(T_STORES, address=address, radius_miles=radius_miles)
-    return res.get("stores", []) if isinstance(res, dict) else []
 
 
 def session_status(srv: MCPServer) -> object:

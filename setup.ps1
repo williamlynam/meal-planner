@@ -50,7 +50,5 @@ Write-Host ""
 Write-Host "Done. Next, in this folder:" -ForegroundColor Green
 Write-Host "  .\.venv\Scripts\Activate.ps1"
 Write-Host "  mealagent demo          # works right away"
-Write-Host "  mealagent stores 78701  # your zip; put the id in .env as HEB_STORE_ID"
-Write-Host "  mealagent login nyt"
-Write-Host "  mealagent login heb"
+Write-Host "  mealagent ui            # then Settings: sign in to H-E-B and NYT, choose your store"
 Write-Host "  mealagent doctor        # confirms everything is connected"
