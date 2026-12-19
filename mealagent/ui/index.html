@@ -316,6 +316,7 @@
       </select>
       <button class="btn" id="show-add" aria-expanded="false">+ Add a recipe</button>
       <button class="btn" id="sync-nyt">Sync NYT recipes</button>
+      <button class="btn" id="nyt-sign-in" data-nyt hidden>Sign in to NYT</button>
       <span class="spacer"></span>
       <button class="btn small outline" id="show-removed" aria-pressed="false">Removed</button>
     </div>
@@ -473,6 +474,21 @@
   </div>
 </dialog>
 
+<dialog id="nyt-dialog">
+  <div class="body">
+    <h3>Sign in to NYT Cooking</h3>
+    <p>A browser window opened on NYT's sign-in page. Sign in there. Once NYT shows you as signed in, on any of its pages, press <b>I'm signed in</b>.</p>
+    <div class="screen"></div>
+    <p class="note">The planner keeps the sign-in, not your password, and uses it only to read your saved recipes.</p>
+    <p class="missing" id="nyt-error"></p>
+  </div>
+  <div class="foot">
+    <button class="btn" id="nyt-cancel">Cancel</button>
+    <button class="btn" id="nyt-retry" hidden>Open the window again</button>
+    <button class="btn primary" id="nyt-done">I'm signed in</button>
+  </div>
+</dialog>
+
 <dialog id="change-dialog">
   <div class="body">
     <h3 id="change-title">Change product</h3>
@@ -623,6 +639,7 @@ const signInButton = `<button class="btn small primary" data-sign-in>Sign in to 
 async function refreshHeb() {
   try {
     const h = await api("/api/heb");
+    $("#nyt-sign-in").hidden = h.nyt_signed_in;
     $("#heb-status").innerHTML = h.signed_in
       ? `<span class="ok-dot"></span>Signed in to HEB · <button class="linkish" data-repair>Fix HEB connection</button>`
       : signInButton;
@@ -630,23 +647,26 @@ async function refreshHeb() {
 }
 const repairButton = `<button class="btn small primary" data-repair>Fix HEB connection</button>`;
 function failure(e) {                       // an error message, with the button that fixes it
-  return esc(e.message) + (e.status === 401 || e.signIn ? " " + signInButton : "")
+  return esc(e.message) + (e.signIn === "nyt" ? ` <button class="btn small primary" data-nyt>Sign in to NYT</button>`
+    : e.status === 401 || e.signIn ? " " + signInButton : "")
     + (e.repair ? " " + repairButton : "");
 }
-// On a server the HEB window is on the server's own screen, so show that in the dialog.
-async function openWindowDialog(dialog) {
+// Open a sign-in (or repair) window and the dialog that goes with it. On a server the
+// window is on the server's own screen, so show that in the dialog.
+async function openWindowDialog(dialog, kind) {
   const h = await api("/api/heb").catch(() => ({}));
+  if (h.kind && h.kind !== kind) { toast("Another sign-in window is open. Finish or cancel that one first."); return; }
   dialog.classList.toggle("with-screen", !!h.screen);
-  dialog.querySelector(".screen").innerHTML = h.screen ? `<iframe src="/screen" title="HEB window"></iframe>` : "";
-  dialog.showModal();
+  dialog.querySelector(".screen").innerHTML = h.screen ? `<iframe src="/screen" title="Sign-in window"></iframe>` : "";
+  if (!dialog.open) dialog.showModal();
 }
-for (const d of ["#login-dialog", "#repair-dialog"])
+for (const d of ["#login-dialog", "#repair-dialog", "#nyt-dialog"])
   $(d).addEventListener("close", () => { $(d).querySelector(".screen").innerHTML = ""; });
 async function startSignIn() {
   $("#login-error").textContent = "";
   try { await api("/api/heb/login", {}); }
   catch (e) { if (e.status !== 409) { toast(e.message); return; } }   // 409: a window is already open
-  openWindowDialog($("#login-dialog"));
+  openWindowDialog($("#login-dialog"), "login");
 }
 document.addEventListener("click", (ev) => { if (ev.target.closest("[data-sign-in]")) startSignIn(); });
 const cancelWindow = () => api("/api/heb/window/cancel", {}).catch(() => {});
@@ -665,13 +685,38 @@ $("#login-done").onclick = async () => {
   finally { busy(btn, false); }
 };
 
+// ---- NYT sign-in ----
+async function startNyt() {
+  $("#nyt-error").textContent = ""; $("#nyt-retry").hidden = true; $("#nyt-done").hidden = false;
+  try { await api("/api/nyt/login", {}); }
+  catch (e) { if (e.status !== 409) { toast(e.message); return; } }
+  openWindowDialog($("#nyt-dialog"), "nyt");
+}
+document.addEventListener("click", (ev) => { if (ev.target.closest("[data-nyt]")) startNyt(); });
+$("#nyt-retry").onclick = startNyt;
+$("#nyt-cancel").onclick = () => { $("#nyt-dialog").close(); cancelWindow(); };
+$("#nyt-dialog").addEventListener("cancel", cancelWindow);
+$("#nyt-done").onclick = async () => {
+  const btn = $("#nyt-done"); busy(btn, true, "Checking…");
+  try {
+    const h = await api("/api/heb/window/done", {});
+    if (h.error) {                          // the window has closed, but it remembers how far you got
+      $("#nyt-error").textContent = h.error; $("#nyt-dialog .screen").innerHTML = "";
+      $("#nyt-retry").hidden = false; btn.hidden = true; return;
+    }
+    $("#nyt-dialog").close(); refreshHeb();
+    $("#sync-nyt").click();                 // what you signed in for
+  } catch (e) { $("#nyt-error").textContent = e.message; }
+  finally { busy(btn, false); }
+};
+
 async function startRepair() {
   $("#repair-error").textContent = "";
   try {
     const r = await api("/api/heb/repair", {plan_id: plan ? plan.id : null});
     $("#repair-item").textContent = r.item ? `showing ${r.item}` : "";
   } catch (e) { if (e.status !== 409) { toast(e.message); return; } }
-  openWindowDialog($("#repair-dialog"));
+  openWindowDialog($("#repair-dialog"), "repair");
 }
 document.addEventListener("click", (ev) => { if (ev.target.closest("[data-repair]")) startRepair(); });
 $("#repair-cancel").onclick = () => { $("#repair-dialog").close(); cancelWindow(); };

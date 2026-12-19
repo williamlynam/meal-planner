@@ -461,3 +461,41 @@ def test_claude_problems_are_said_in_words(claude, monkeypatch):
     assert normalize.parse_lines(conn, ["2 limes"], on_error=notes.append)[0]["item"] == "lime"
     assert "API key" in notes[0]
     assert conn.execute("SELECT COUNT(*) FROM parse_cache").fetchone()[0] == 0
+
+
+def test_nyt_photo_comes_from_the_recipe_data():
+    from mealagent.sources.nyt_server import photo
+    tall, wide = {"url": "https://s/x-verticalTwoByThree735.jpg"}, {"url": "https://s/x-mediumThreeByTwo440.jpg"}
+    assert photo({"image": {"crops": [tall, wide]}}) == wide["url"]
+    assert photo({"image": {"crops": [tall]}}) == tall["url"]
+    for none in ({}, {"image": None}, {"image": {"crops": []}}):
+        assert photo(none) is None
+
+
+def test_nyt_sign_in_is_read_from_the_browser():
+    from mealagent.sources.nyt_session import credentials
+    s = {"name": "NYT-S", "value": "0^abc%2Fdef"}
+    assert credentials([s, {"name": "regi_cookie", "value": "regi_id=12345678"}]) == ("0^abc%2Fdef", "12345678")
+    assert credentials([s, {"name": "nyt-jkidd", "value": "uid%3D87654321%26lastRequest%3D1"}]) == (
+        "0^abc%2Fdef", "87654321")
+    assert credentials([s, {"name": "nyt-jkidd", "value": "uid=0&lastRequest=1"}]) is None       # signed out
+    assert credentials([{"name": "regi_cookie", "value": "regi_id=12345678"}]) is None
+    assert credentials([]) is None
+
+
+def test_nyt_sign_in_is_kept_only_if_it_works(monkeypatch):
+    from contextlib import nullcontext
+
+    from mealagent.sources import nyt, nyt_session
+    monkeypatch.delenv("NYT_S_COOKIE", raising=False)
+    for box, saved in (({"results": [], "total": 54}, True), ({"error": "auth_required"}, False),
+                       ({"error": "network_error", "message": "offline"}, False)):
+        srv, envs = FakeServer({nyt.T_SAVED: box, nyt.T_LOGIN: {"ok": True, "verified": False}}), []
+        monkeypatch.setattr(nyt, "server", lambda env: envs.append(env) or nullcontext(srv))
+        if saved:
+            assert nyt_session.save("c", "1") == 54
+        else:
+            with pytest.raises(nyt_session.NotSignedIn):
+                nyt_session.save("c", "1")
+        assert (nyt.T_LOGIN in [c[0] for c in srv.calls]) is saved
+        assert envs == [{"NYT_S_COOKIE": "c", "NYT_USER_ID": "1"}]

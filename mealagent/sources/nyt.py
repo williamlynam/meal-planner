@@ -2,17 +2,22 @@
 (github.com/bramboe/nyt-cooking-mcp).
 
 Search and full recipes need no login. Your saved recipe box needs your NYT-S
-cookie and regi_id, stored once with `mealagent login nyt` (or set
-NYT_S_COOKIE / NYT_USER_ID). Keep request volume personal-scale.
+cookie and regi_id, which signing in from the page stores (nyt_session.py), or
+set NYT_S_COOKIE / NYT_USER_ID. Keep request volume personal-scale.
 """
 from __future__ import annotations
 
 import os
 import re
+import sys
 
 from .mcp_client import MCPServer
 
-CMD = os.environ.get("NYT_MCP_COMMAND", "nyt-cooking-mcp")
+# nyt-cooking-mcp, started through nyt_server.py so recipes come with their photo. Its
+# plain name means the same, since .env files made before that have it.
+CMD = os.environ.get("NYT_MCP_COMMAND") or "nyt-cooking-mcp"
+if CMD == "nyt-cooking-mcp":
+    CMD = f'"{sys.executable}" -m mealagent.sources.nyt_server'
 T_SEARCH = os.environ.get("NYT_TOOL_SEARCH", "search_recipes")
 T_GET = os.environ.get("NYT_TOOL_GET", "get_recipe")
 T_SAVED = os.environ.get("NYT_TOOL_SAVED", "list_saved_recipes")
@@ -20,8 +25,8 @@ T_LOGIN = os.environ.get("NYT_TOOL_LOGIN", "login")
 T_AUTH = os.environ.get("NYT_TOOL_AUTH", "auth_status")
 
 
-def server() -> MCPServer:
-    env = {**os.environ}
+def server(extra_env: dict[str, str] | None = None) -> MCPServer:
+    env = {**os.environ, **(extra_env or {})}
     return MCPServer(CMD, env=env)
 
 

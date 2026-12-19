@@ -40,7 +40,8 @@ STARTED_WITH = code_version()
 JOBS: dict[str, dict] = {}
 _job_lock = threading.Lock()
 SIGN_IN_HINT = "HEB needs you to sign in."
-# The HEB window you sign in with, or fix the connection with. state: idle | waiting | saving
+NYT_SIGN_IN_HINT = "NYT Cooking needs you to sign in."
+# The window you sign in to HEB or NYT with, or fix the HEB connection with. state: idle | waiting | saving
 WINDOW: dict = {"state": "idle", "kind": None, "error": None, "cancel": False, "found": []}
 _window_done = threading.Event()
 
@@ -341,23 +342,26 @@ async def start_sync(request: Request) -> Response:
                     {"item": title, "detail": f"{n} ingredients", "error": None}),
                 on_note=lambda text: job.setdefault("notes", []).append(text))
         except AuthRequired:
-            job["error"] = ("NYT Cooking needs you to sign in again. In a terminal, run `"
-                            + ("docker compose exec mealagent " if server.VNC_PORT else "")
-                            + "mealagent login nyt`.")
+            job["error"], job["sign_in"] = NYT_SIGN_IN_HINT, "nyt"
 
     return _start_job("NYT sync", work)
 
 
 async def start_import(request: Request) -> Response:
     """Add a recipe from a link."""
+    from .sources.mcp_client import AuthRequired
     url = str((await _body(request)).get("url") or "").strip()
     if not url:
         return _error(400, "paste a link to a recipe")
 
     def work(job):
         job["total"] = 1
-        r = service.import_recipe(
-            db.connect(), url, on_note=lambda text: job.setdefault("notes", []).append(text))
+        try:
+            r = service.import_recipe(
+                db.connect(), url, on_note=lambda text: job.setdefault("notes", []).append(text))
+        except AuthRequired:                             # only NYT links can need this
+            job["error"], job["sign_in"] = NYT_SIGN_IN_HINT, "nyt"
+            return
         job["items"].append({"item": r["title"], "detail": f"{r['ingredients']} ingredients",
                              "recipe_id": r["id"], "error": None})
 
@@ -448,24 +452,27 @@ def review(request: Request) -> Response:
 
 
 def heb_status(request: Request) -> Response:
-    from .sources import heb_session
+    from .sources import heb_session, nyt_session
     return JSONResponse({**heb_session.status(), "window": WINDOW["state"], "kind": WINDOW["kind"],
                          "error": WINDOW["error"], "found": WINDOW["found"],
-                         "screen": bool(server.VNC_PORT)})
+                         "screen": bool(server.VNC_PORT), "nyt_signed_in": nyt_session.signed_in()})
 
 
 def _run_window(kind: str, url: str | None) -> None:
-    """Hold an HEB window open in your browser until you press done or cancel on the
-    page (or 15 minutes pass): to sign in, or to record HEB's current query ids."""
-    from .sources import heb_session
+    """Hold a window open in your browser until you press done or cancel on the page (or
+    15 minutes pass): to sign in to HEB or NYT, or to record HEB's current query ids."""
+    from .sources import heb_session, nyt_session
     try:
-        if kind == "login":
-            heb_session.login(lambda: _window_done.wait(timeout=900) and not WINDOW["cancel"])
+        if kind in ("login", "nyt"):
+            site = heb_session if kind == "login" else nyt_session
+            site.login(lambda: _window_done.wait(timeout=900) and not WINDOW["cancel"])
         else:
             found = heb_session.capture_queries(
                 url, lambda: (None if not _window_done.is_set() else not WINDOW["cancel"]))
             WINDOW["found"] = sorted(found)
         WINDOW["error"] = None
+    except nyt_session.NotSignedIn as e:
+        WINDOW["error"] = str(e)
     except Exception as e:
         WINDOW["error"] = f"{type(e).__name__}: {e}"
     finally:
@@ -474,7 +481,7 @@ def _run_window(kind: str, url: str | None) -> None:
 
 def _open_window(kind: str, url: str | None = None) -> Response:
     if WINDOW["state"] != "idle":
-        return _error(409, "an HEB window is already open")
+        return _error(409, "a sign-in window is already open")
     WINDOW.update(state="waiting", kind=kind, error=None, cancel=False, found=[])
     _window_done.clear()
     threading.Thread(target=_run_window, args=(kind, url), daemon=True).start()
@@ -484,6 +491,11 @@ def _open_window(kind: str, url: str | None = None) -> Response:
 async def heb_login(request: Request) -> Response:
     """Open your browser on HEB's sign-in page, the same window `mealagent login heb` uses."""
     return _open_window("login")
+
+
+async def nyt_login(request: Request) -> Response:
+    """Open your browser on NYT's sign-in page."""
+    return _open_window("nyt")
 
 
 async def heb_repair(request: Request) -> Response:
@@ -510,10 +522,10 @@ async def heb_repair(request: Request) -> Response:
 async def window_done(request: Request) -> Response:
     """You're done in the HEB window: save what it has (sign-in or query ids) and close it."""
     if WINDOW["state"] != "waiting":
-        return _error(409, "no HEB window is open")
+        return _error(409, "no sign-in window is open")
     WINDOW["state"] = "saving"
     _window_done.set()
-    for _ in range(60):                                  # saving takes a few seconds
+    for _ in range(120):                                 # saving takes a few seconds
         if WINDOW["state"] == "idle":
             break
         await asyncio.sleep(0.5)
@@ -702,6 +714,7 @@ def create_app(port: int, password: str | None = None, network: bool = False):
         Route("/api/jobs/{job_id}", get_job),
         Route("/api/heb", heb_status),
         Route("/api/heb/login", heb_login, methods=["POST"]),
+        Route("/api/nyt/login", nyt_login, methods=["POST"]),
         Route("/api/heb/repair", heb_repair, methods=["POST"]),
         Route("/api/heb/window/done", window_done, methods=["POST"]),
         Route("/api/heb/window/cancel", window_cancel, methods=["POST"]),

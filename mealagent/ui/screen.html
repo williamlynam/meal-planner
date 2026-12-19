@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>HEB window</title>
+<title>Sign-in window</title>
 <style>
   html, body { margin: 0; height: 100%; }
   body { display: flex; flex-direction: column; font: 14px/1.4 system-ui, sans-serif; color: #1f1f1f; background: #fff; }
@@ -12,9 +12,9 @@
   input { flex: 1; min-width: 160px; min-height: 36px; border: 1px solid #bbb; border-radius: 8px; padding: 4px 10px; font: inherit; }
   button { min-height: 36px; border: 1px solid #bbb; border-radius: 8px; background: #fff; font: inherit; padding: 4px 12px; cursor: pointer; }
 </style>
-<div id="view"><div id="status">Opening the HEB window…</div></div>
+<div id="view"><div id="status">Opening the window…</div></div>
 <form>
-  <input type="password" id="text" autocomplete="off" aria-label="Text to type in the HEB window"
+  <input type="password" id="text" autocomplete="off" aria-label="Text to type in the window"
          placeholder="Paste here to type it in the window">
   <button>Type it</button>
 </form>
@@ -29,8 +29,8 @@ function connect() {
   rfb.addEventListener("connect", () => { tries = 0; status.hidden = true; status.style.display = "none"; });
   rfb.addEventListener("disconnect", () => {
     rfb = null; status.style.display = "grid";
-    if (++tries < 5) { status.textContent = "Connecting to the HEB window…"; setTimeout(connect, 1500); }
-    else status.textContent = "Couldn't show the HEB window. Cancel and try again.";
+    if (++tries < 5) { status.textContent = "Connecting to the window…"; setTimeout(connect, 1500); }
+    else status.textContent = "Couldn't show the window. Cancel and try again.";
   });
 }
 connect();

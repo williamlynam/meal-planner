@@ -128,6 +128,10 @@ def test_no_password_still_shows_the_heb_window(open_client, screen, monkeypatch
     url = "ws://planner.lan:8765/screen/ws"
     with open_client.websocket_connect(url, headers={"Origin": HOST}) as ws:
         assert ws.receive_bytes() == b"RFB 003.008\n"
+        web.WINDOW["state"] = "idle"       # end it from the server: the test client can't hang up cleanly
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_bytes()
+    web.WINDOW["state"] = "waiting"
     with pytest.raises(WebSocketDisconnect):
         with open_client.websocket_connect(url, headers={"Origin": "https://evil.example"}) as ws:
             ws.receive_bytes()
