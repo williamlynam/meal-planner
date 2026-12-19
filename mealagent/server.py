@@ -1,17 +1,18 @@
 """What the planner needs to run on a home server instead of your own computer:
-a password, since your whole network can reach it, and a way to see the HEB window.
+an optional password, since your whole network can reach it, and a way to see the HEB window.
 
 The server has no monitor, so its browser runs on a virtual one (docker/entrypoint.sh
 starts it). While an HEB window is open for you to sign in, the page shows that screen:
 noVNC in your browser talks to `relay` here, which passes the bytes to the screen's VNC
 port. That port only listens inside the container, and the relay only runs for someone
-who has given the password, while such a window is open.
+who may use the planner, while such a window is open.
 """
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import hmac
+import ipaddress
 import os
 import threading
 import time
@@ -24,6 +25,26 @@ COOKIE = "mealagent"
 VNC_PORT = int(os.environ.get("MEALAGENT_VNC_PORT") or 0)      # 0: no virtual screen, use real windows
 NOVNC = Path(os.environ.get("MEALAGENT_NOVNC") or "/usr/share/novnc")
 _one_try = threading.Lock()
+
+
+def home_address(host: str | None) -> bool:
+    """Whether a Host header names this server the way a home network does: an IP
+    address, a plain name ("homelab"), or a local ending ("homelab.lan"). Without a
+    password this is what stops a website you visit from pointing its own name at this
+    server (DNS rebinding) and using the planner through your browser: such a site has
+    a public name. Add a public name you use yourself to MEALAGENT_HOSTS."""
+    name = (host or "").lower()
+    name = name[1:].partition("]")[0] if name.startswith("[") else name.partition(":")[0]
+    if not name:
+        return False
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        pass
+    mine = [h.strip().lower() for h in os.environ.get("MEALAGENT_HOSTS", "").split(",")]
+    return "." not in name or name in mine or name.endswith(
+        (".local", ".lan", ".home", ".internal", ".home.arpa", ".localdomain"))
 
 
 def token(password: str) -> str:
